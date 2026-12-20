@@ -1,0 +1,33 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release package
+        run: |
+          python3 - <<'PY'
+          import zipfile, sys
+          z = zipfile.ZipFile('dist/rustematica-1.0.0.hmod')
+          names = set(z.namelist())
+          for required in ['horizon-mod.toml', 'icon.png', 'src/lib.rs', 'assets/rustematica/lang/en_us.json', 'assets/rustematica/lang/ru_ru.json']:
+              assert required in names, required
+          manifest = z.read('horizon-mod.toml').decode('utf-8')
+          assert 'version = "1.0.0"' in manifest
+          print('release package OK:', len(names), 'entries')
+          PY
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/rustematica-1.0.0.hmod
+          generate_release_notes: true

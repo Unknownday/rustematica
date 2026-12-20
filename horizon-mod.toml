@@ -1,0 +1,13 @@
+id = "rustematica"
+name = "Rustematica"
+version = "1.0.0"
+description = "Rustematica — schematic viewer and building assistant for Horizon: .litematic and Sponge .schem from Minecraft 1.20–26.3, textured ghost block models, world verification, materials, Easy Place, movable placements (Crosshair binding / Free placement), keybinds and chat commands. | Rustematica — помощник постройки по схемам для Horizon: .litematic и Sponge .schem из Minecraft 1.20–26.3, призрачные блоки настоящими моделями, проверка мира, материалы, Easy Place, перемещение схем (Crosshair binding / Free placement), горячие клавиши и чат-команды."
+authors = ["Rustematica Contributors"]
+license = "MIT"
+api = "0.2"
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+horizon = "c666da0ce8ba97d5542e9d321d40f9df10455e29"
+mixins = "c666da0ce8ba97d5542e9d321d40f9df10455e29"
