@@ -7,35 +7,33 @@ Rustematica is a native Rust mod for Horizon (`horizon-mod-api`, content API `0.
 ```text
 SchematicHooks (src/lib.rs)
 ├── state: ModState / ConfigState / EasyPlaceState
-├── ghost_renderer: model cache + BlockModelResolver
-├── baked_quads: quads captured during modify_baking_result
-├── textured_pipelines: sprite -> RenderPipelineRef
-└── pipeline_handle: untextured ghost pipeline (flat status/fallback)
+└── ghost_renderer: BlockModelResolver + caches
 
 schematic/     pure format core: NBT, palette, regions, litematic, sponge, capture
 placement/     placement transforms, layers, selection
 compare/       world block provider, scan, comparison statuses/report
-render/        ghost collection, baked quads, pipelines, model cache, overlays
+render/        ghost collection, runtime blockstate/model resolver, status helpers
 interaction/   Easy Place state, inventory helpers, reach
 editor/        schematic-only edit operations, undo/redo
 commands.rs    chat commands /rustematica and /rtm
 gui.rs         immediate-mode mod screen layout and rendering
 persistence.rs atomic JSON/state/config/schema storage
-version_compat.rs + version_defaults_gen.rs  1.20–26.3 normalization
+version_compat.rs  host-independent aliases + runtime default-state normalization
 ```
 
 ## Data flow
 
-1. **Loading**: `.litematic` / `.schem` bytes → NBT → `Schematic` (palette + packed regions), normalized by `version_compat`.
-2. **Placement**: `Schematic` + origin/rotation/mirror/layer/opacity/style → `Placement`.
-3. **Verification**: `HostWorldProvider` reads level block states (`level.block_state` + `block_state_string`) → `scan_placement_detailed` → `CellStatus` per cell + `ComparisonReport`. Auto-verification runs in `client_tick_pre` for all placements in the current dimension, even with `Compare: off`.
-4. **Ghost rendering**:
+1. **Loading**: `.litematic` / `.schem` bytes -> NBT -> `Schematic` (palette + packed regions). Host-independent aliases and property-history rewrites run during parsing; when a client host is available, `normalize_schemas_with_host` asks the running game's block metadata to fill new defaults, drop removed properties and canonicalize values.
+2. **Placement**: `Schematic` + origin/rotation/mirror/layer/opacity/style -> `Placement`.
+3. **Verification**: `HostWorldProvider` reads level block states (`level.block_state` + `block_state_string`) -> `scan_placement_detailed` -> `CellStatus` per cell + `ComparisonReport`. Auto-verification runs in `client_tick_pre` for all placements in the current dimension, even with `Compare: off`.
+4. **Model registration**: `standalone_models` reads `RegistrationContext::registry("minecraft:block")` and loaded schemas, derives candidate model ids from naming rules and asks the host to bake them from the player's resources. No model/sprite/default-state tables are included in the mod.
+5. **Ghost rendering**:
    - `collect_placement_blocks` builds visible ghost blocks, applying layer/style/comparison filters and hiding matched blocks depending on mode.
-   - `modify_baking_result` captures baked standalone model quads (positions, UVs, sprites, tint index, shade, cullface, facing) for all vanilla block models into `BakedQuadCache`.
-   - `register_render_pipelines` registers one textured pipeline per sprite used by loaded schematics (`rustematica:tex_<sprite>`) plus the flat `rustematica:ghost` pipeline.
-   - `submit_custom_geometry` resolves blockstate parts, culls shared faces with neighbor full-face masks, applies status colors/alpha, offsets faces along normals to avoid z-fighting, sorts all quads back-to-front and submits `pipeline_quads` runs. Unsupported blocks fall back to `ModelInstance` or slightly expanded colored cubes.
-5. **Easy Place**: `interaction_key_mapping_triggered` intercepts the player's use action. It finds the schematic cell adjacent to the crosshair hit, checks reach, selects a hotbar slot with the required item, or swaps it from the main inventory with a normal `menu.click(Swap)`. The vanilla `key.use` path performs the placement; the mod does not emit its own use clicks.
-6. **Schematic creation**: `/rustematica sel1|sel2` + `/rustematica save-schema <name>` reads the selected world cuboid via `HostWorldProvider`, validates loaded chunks, builds a `RegionInfo` with full block states, writes `.litematic` through a temporary file with confirmation/backup handling, then reloads the schema cache.
+   - In `submit_custom_geometry`, `BlockModelResolver::resolve_parts` reads and parses the blockstate JSON from the player's resources, selects the matching variant/multipart parts, and `resolve_model` resolves baked `ModelRef` handles through `RenderAssets::model`.
+   - Each block resolves to `ModelInstance` copies (one per model part) with the blockstate rotation transform, runtime biome tint (`block_tint_color`, with a small fallback heuristic) and `color` combining status tint and ghost alpha. Copies are grouped by model and submitted through `WorldDrawContext::draw_model_instances`; the engine handles depth testing and translucent sorting.
+   - Wrong-block/wrong-state markers, air markers, blocks beyond the instance budget and blocks whose parts cannot be resolved fall back to coloured `WorldQuad` cubes. Model caches are cleared on `model_baking_completed` and resource reloads.
+6. **Easy Place**: `interaction_key_mapping_triggered` intercepts the player's use action. It finds the schematic cell adjacent to the crosshair hit, checks reach, selects a hotbar slot with the required item, or swaps it from the main inventory with a normal `menu.click(Swap)`. The vanilla `key.use` path performs the placement; the mod does not emit its own use clicks.
+7. **Schematic creation**: `/rustematica sel1|sel2` + `/rustematica save-schema <name>` reads the selected world cuboid via `HostWorldProvider`, validates loaded chunks, builds a `RegionInfo` with full block states, writes `.litematic` through a temporary file with confirmation/backup handling, then reloads the schema cache.
 
 ## Threading and state
 

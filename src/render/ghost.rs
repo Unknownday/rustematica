@@ -171,150 +171,6 @@ pub fn is_in_view(
     (cx * cx + cy * cy + cz * cz).sqrt() <= view_distance
 }
 
-// ─── Render pipeline for ghost blocks ───
-
-/// Создать RenderPipeline для ghost blocks.
-pub fn create_ghost_pipeline() -> mod_api::RenderPipeline {
-    use mod_api::{PipelineBlend, WorldDepth};
-    mod_api::RenderPipeline::new(
-        Identifier::parse("rustematica:ghost").expect("invalid pipeline id"),
-        Identifier::parse("rustematica:ghost").expect("invalid fragment id"),
-        PipelineBlend::Translucent,
-        WorldDepth::Tested,
-    )
-    .optional()
-}
-
-/// Список спрайтов для полупрозрачных блоков (стекло, лёд, вода и т.п.),
-/// которые `draw_model_instances` отказывается рисовать.
-pub fn translucent_sprites() -> Vec<&'static str> {
-    let mut out = vec![
-        "minecraft:block/glass",
-        "minecraft:block/tinted_glass",
-        "minecraft:block/ice",
-        "minecraft:block/packed_ice",
-        "minecraft:block/blue_ice",
-        "minecraft:block/slime_block",
-        "minecraft:block/water_still",
-        "minecraft:block/lava_still",
-    ];
-    for dye in [
-        "white",
-        "orange",
-        "magenta",
-        "light_blue",
-        "yellow",
-        "lime",
-        "pink",
-        "gray",
-        "light_gray",
-        "cyan",
-        "purple",
-        "blue",
-        "brown",
-        "green",
-        "red",
-        "black",
-    ] {
-        let sprite = match dye {
-            "white" => "minecraft:block/white_stained_glass",
-            "orange" => "minecraft:block/orange_stained_glass",
-            "magenta" => "minecraft:block/magenta_stained_glass",
-            "light_blue" => "minecraft:block/light_blue_stained_glass",
-            "yellow" => "minecraft:block/yellow_stained_glass",
-            "lime" => "minecraft:block/lime_stained_glass",
-            "pink" => "minecraft:block/pink_stained_glass",
-            "gray" => "minecraft:block/gray_stained_glass",
-            "light_gray" => "minecraft:block/light_gray_stained_glass",
-            "cyan" => "minecraft:block/cyan_stained_glass",
-            "purple" => "minecraft:block/purple_stained_glass",
-            "blue" => "minecraft:block/blue_stained_glass",
-            "brown" => "minecraft:block/brown_stained_glass",
-            "green" => "minecraft:block/green_stained_glass",
-            "red" => "minecraft:block/red_stained_glass",
-            _ => "minecraft:block/black_stained_glass",
-        };
-        out.push(sprite);
-    }
-    out
-}
-
-/// Идентификатор pipeline для текстурированного спрайта.
-pub fn textured_pipeline_id(sprite: &str) -> Option<Identifier> {
-    let clean: String = sprite
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    Identifier::parse(&format!("rustematica:tex_{clean}")).ok()
-}
-
-/// Создать текстурированный pipeline (один спрайт атласа) для полупрозрачных блоков.
-pub fn create_textured_pipeline(sprite: &str) -> Option<mod_api::RenderPipeline> {
-    use mod_api::{PipelineBlend, PipelineTexture, WorldDepth};
-    let id = textured_pipeline_id(sprite)?;
-    let fragment = Identifier::parse("rustematica:textured").ok()?;
-    let texture = Identifier::parse(sprite).ok()?;
-    Some(
-        mod_api::RenderPipeline::new(id, fragment, PipelineBlend::Translucent, WorldDepth::Tested)
-            .optional()
-            .textured(PipelineTexture::Sprite(texture)),
-    )
-}
-
-/// Спрайт стекла/льда/воды для блока (если блок полупрозрачный).
-pub fn translucent_sprite_for_block(block_id: &str) -> Option<String> {
-    let path = block_id.strip_prefix("minecraft:")?;
-    if path == "glass" || path == "glass_pane" {
-        return Some("minecraft:block/glass".to_string());
-    }
-    if path == "tinted_glass" {
-        return Some("minecraft:block/tinted_glass".to_string());
-    }
-    if let Some(dye) = path
-        .strip_suffix("_stained_glass")
-        .or_else(|| path.strip_suffix("_stained_glass_pane"))
-    {
-        return Some(format!("minecraft:block/{dye}_stained_glass"));
-    }
-    match path {
-        "ice" => Some("minecraft:block/ice".to_string()),
-        "packed_ice" => Some("minecraft:block/packed_ice".to_string()),
-        "blue_ice" => Some("minecraft:block/blue_ice".to_string()),
-        "slime_block" => Some("minecraft:block/slime_block".to_string()),
-        "honey_block" => Some("minecraft:block/honey_block".to_string()),
-        "water" => Some("minecraft:block/water_still".to_string()),
-        "lava" => Some("minecraft:block/lava_still".to_string()),
-        _ => None,
-    }
-}
-
-/// Текстурированные quads куба (UV 0..1 на каждой грани) для `pipeline_quads`.
-pub fn build_textured_cube_quads(
-    world_x: i32,
-    world_y: i32,
-    world_z: i32,
-    color: u32,
-) -> Vec<mod_api::PipelineQuad> {
-    let x0 = world_x as f64;
-    let y0 = world_y as f64;
-    let z0 = world_z as f64;
-    let x1 = x0 + 1.0;
-    let y1 = y0 + 1.0;
-    let z1 = z0 + 1.0;
-    let faces: [[[f64; 3]; 4]; 6] = [
-        [[x0, y0, z1], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1]],
-        [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
-        [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]],
-        [[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]],
-        [[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]],
-        [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
-    ];
-    faces
-        .into_iter()
-        .map(|corners| mod_api::PipelineQuad::spanning(corners, color))
-        .collect()
-}
-
 // ─── Complete ghost block renderer ───
 
 /// Состояние рендера ghost blocks.
@@ -469,7 +325,7 @@ pub fn unplaced_block_outline_lines(
         return lines;
     }
     let mut seen: HashSet<(u8, i32, i32, i32)> = HashSet::new();
-    let mut push_edge = |seen: &mut HashSet<(u8, i32, i32, i32)>,
+    let push_edge = |seen: &mut HashSet<(u8, i32, i32, i32)>,
                          lines: &mut Vec<WorldLine>,
                          key: (u8, i32, i32, i32),
                          from: [f64; 3],
@@ -666,32 +522,6 @@ impl Default for GhostRendererState {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn translucent_mapping_and_pipelines() {
-        assert_eq!(
-            translucent_sprite_for_block("minecraft:glass").as_deref(),
-            Some("minecraft:block/glass")
-        );
-        assert_eq!(
-            translucent_sprite_for_block("minecraft:light_gray_stained_glass").as_deref(),
-            Some("minecraft:block/light_gray_stained_glass")
-        );
-        assert_eq!(
-            translucent_sprite_for_block("minecraft:red_stained_glass_pane").as_deref(),
-            Some("minecraft:block/red_stained_glass")
-        );
-        assert_eq!(
-            translucent_sprite_for_block("minecraft:ice").as_deref(),
-            Some("minecraft:block/ice")
-        );
-        assert_eq!(translucent_sprite_for_block("minecraft:stone"), None);
-        let id = textured_pipeline_id("minecraft:block/light_gray_stained_glass").unwrap();
-        assert_eq!(id.to_string(), "rustematica:tex_minecraft_block_light_gray_stained_glass");
-        assert!(create_textured_pipeline("minecraft:block/glass").is_some());
-        let quads = build_textured_cube_quads(1, 2, 3, 0x88FF8844);
-        assert_eq!(quads.len(), 6);
-    }
 
     #[test]
     fn box_lines_has_twelve_edges() {

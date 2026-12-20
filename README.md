@@ -13,8 +13,8 @@ Rustematica is a schematic viewer, verifier and building assistant for Horizon. 
 ### Features
 
 - **Minecraft 1.20–26.3 schematics**: renamed blocks and changed block-state properties are normalized automatically on load.
-- **Real block models with working transparency**: stairs, slabs, doors, fences, walls, glass, panes and other blocks are rendered from captured baked model quads through per-sprite pipelines. Placement opacity is really applied to every face.
-- **Stable translucent rendering**: deterministic back-to-front draw order, shared-face culling (including slabs/stairs), normal-offset geometry to avoid z-fighting, and depth testing so ghosts do not show through real blocks.
+- **Real block models with working transparency**: stairs, slabs, doors, fences, walls, glass, panes and other blocks are rendered from the player's own blockstate files, baked models and sprites at runtime. Placement opacity and status colour are applied to every face, including translucent blocks.
+- **Stable translucent rendering**: the engine's terrain-model path depth-tests ghosts so they do not show through real blocks and sorts translucent copies far-to-near.
 - **Automatic world verification** (runs even with `Compare: off`):
   - correctly installed blocks are highlighted in solid green (visible at night);
   - uninstalled blocks are translucent with a thin outline (natural textures with `Compare: off`, red/pink with `Compare: on`);
@@ -40,7 +40,7 @@ Rustematica is a schematic viewer, verifier and building assistant for Horizon. 
 3. Launch Horizon (Minecraft 26.3, Horizon commit `c666da0`).
 4. Put schematics into `%APPDATA%\rustematica\schemas\`. Data from the legacy `%APPDATA%\horizon_schematic\` folder is migrated automatically on first launch.
 
-The mod performs no network requests and does not launch external programs.
+The mod performs no network requests and does not launch external programs. The `.hmod` package contains no Minecraft/Mojang game-data tables: block-state defaults, blockstate files, model geometry and textures are read from the player's running game and active resource packs.
 
 ### Building and testing
 
@@ -112,7 +112,7 @@ rustematica/
 ├── LICENSE                   # MIT
 ├── CHANGELOG.md
 ├── COMPATIBILITY.md          # Horizon/Minecraft/schematic compatibility
-├── assets/rustematica/       # lang + custom pipeline shaders
+├── assets/rustematica/       # localization files
 ├── src/                      # mod source (core, rendering, commands, GUI, capture, tests)
 ├── docs/                     # architecture, format, user guide, API gaps, test plan
 ├── dist/                     # release .hmod package
@@ -136,8 +136,8 @@ MIT — see [LICENSE](LICENSE).
 ### Возможности
 
 - **Схемы Minecraft 1.20–26.3**: переименованные блоки и изменившиеся свойства block state нормализуются автоматически при загрузке.
-- **Настоящие модели блоков и рабочая прозрачность**: лестницы, плиты, двери, заборы, стены, стекло, панели и другие блоки рисуются по захваченным квадам моделей через pipeline на спрайт. Прозрачность размещения применяется ко всем граням.
-- **Стабильный полупрозрачный рендер**: детерминированный порядок «дальние → ближние», отсечение общих граней (включая плиты и лестницы), сдвиг граней по нормалям против z-fighting и проверка глубины — призраки не просвечивают сквозь реальные блоки.
+- **Настоящие модели блоков и рабочая прозрачность**: лестницы, плиты, двери, заборы, стены, стекло, панели и другие блоки рисуются из собственных blockstate-файлов, моделей и спрайтов игры во время работы. Прозрачность размещения и цвет статуса применяются ко всем граням, включая полупрозрачные блоки.
+- **Стабильный полупрозрачный рендер**: движок проверяет глубину для призраков (они не просвечивают сквозь реальные блоки) и сортирует полупрозрачные копии от дальних к ближним.
 - **Автоматическая проверка мира** (работает даже при `Compare: off`):
   - правильно установленные блоки — плотная зелёная подсветка (видно даже ночью);
   - неустановленные — полупрозрачные с тонкой окантовкой (натуральные текстуры при `Compare: off`, красно-розовые при `Compare: on`);
@@ -163,7 +163,7 @@ MIT — see [LICENSE](LICENSE).
 3. Запустите Horizon (Minecraft 26.3, коммит Horizon `c666da0`).
 4. Положите схемы в `%APPDATA%\rustematica\schemas\`. Данные из старой папки `%APPDATA%\horizon_schematic\` переносятся автоматически при первом запуске.
 
-Мод не выполняет сетевых запросов и не запускает внешние программы.
+Мод не выполняет сетевых запросов и не запускает внешние программы. Пакет `.hmod` не содержит таблиц игровых данных Minecraft/Mojang: значения block state по умолчанию, blockstate-файлы, геометрия моделей и текстуры читаются из запущенной игры и активных наборов ресурсов игрока.
 
 ### Сборка и тесты
 

@@ -1,21 +1,21 @@
-//! Совместимость палитр схем из Minecraft 1.20+ с текущей версией игры (26.3).
+//! Schematic normalization for schematics made by Minecraft 1.20 and newer.
 //!
-//! Форматы `.litematic` и `.schem` хранят block state строками, поэтому
-//! структурно схемы 1.20+ уже читаются. Здесь выполняется семантическая
-//! нормализация: переименования блоков, изменения свойств block state и
-//! заполнение свойств, появившихся в более новых версиях, значениями по
-//! умолчанию текущей версии.
+//! Older `.litematic` and `.schem` files can contain renamed blocks or
+//! properties that changed between versions. The host-facing pass reads the
+//! player's own block metadata and default block states at runtime, so no
+//! copied vanilla table is shipped with the mod.
 
 use std::collections::BTreeMap;
 
+use mod_api::ClientHost;
+
 use crate::schematic::litematic::Schematic;
 use crate::schematic::palette::PaletteEntry;
-use crate::version_defaults_gen::vanilla_default_state;
 
-/// Минимальная поддерживаемая версия схем (включительно).
+/// Earliest Minecraft version whose schematics are supported.
 pub const MIN_SUPPORTED_MINECRAFT: &str = "1.20";
 
-/// Переименования block id, произошедшие в версиях после 1.20.
+/// Rename block ids that changed after 1.20.
 pub fn canonical_block_id(block_id: &str) -> String {
     let with_ns = if block_id.contains(':') {
         block_id.to_string()
@@ -27,7 +27,7 @@ pub fn canonical_block_id(block_id: &str) -> String {
         "minecraft:grass" => "minecraft:short_grass".to_string(),
         // 1.21.9: chain -> iron_chain
         "minecraft:chain" => "minecraft:iron_chain".to_string(),
-        // Старые переименования (на случай схем до 1.20):
+        // Older aliases still found in 1.20-era files:
         "minecraft:grass_path" => "minecraft:dirt_path".to_string(),
         "minecraft:sign" => "minecraft:oak_sign".to_string(),
         "minecraft:wall_sign" => "minecraft:oak_wall_sign".to_string(),
@@ -70,10 +70,10 @@ fn normalise_creaking_heart(props: &mut BTreeMap<String, String>) {
     }
 }
 
-/// Нормализовать одну запись палитры к block state текущей версии.
+/// Host-independent normalization: aliases and property-history rewrites that
+/// do not depend on the running game's registry.
 pub fn normalize_entry(entry: &mut PaletteEntry) {
     if entry.is_air() {
-        // air / cave_air / void_air не меняются, но id без namespace нормализуем.
         if !entry.block_id.contains(':') {
             entry.block_id = format!("minecraft:{}", entry.block_id);
         }
@@ -86,29 +86,109 @@ pub fn normalize_entry(entry: &mut PaletteEntry) {
         normalise_creaking_heart(&mut props);
     }
 
-    // Для ванильных блоков текущей версии: убираем несуществующие свойства
-    // и заполняем недостающие (появившиеся в новых версиях) значениями по умолчанию.
-    if let Some(default_state) = vanilla_default_state(&block_id) {
-        if let Some(default_entry) = PaletteEntry::parse_state_string(default_state) {
-            let defaults: BTreeMap<String, String> =
-                default_entry.properties.iter().cloned().collect();
-            props.retain(|key, _| defaults.contains_key(key));
-            for (key, value) in defaults {
-                props.entry(key).or_insert(value);
-            }
-        }
-    }
-
     entry.block_id = block_id;
     entry.properties = props.into_iter().collect();
     entry.canonicalize();
 }
 
-/// Нормализовать палитры всех регионов схемы (после загрузки из файла).
+fn format_state(block_id: &str, props: &[(String, String)]) -> String {
+    if props.is_empty() {
+        return block_id.to_string();
+    }
+    let mut props: Vec<(&str, &str)> = props
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    props.sort_by(|a, b| a.0.cmp(b.0));
+    let body = props
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{block_id}[{body}]")
+}
+
+/// Normalize an entry against a runtime state parser/resolver.
+///
+/// `parse_state` takes a namespaced block state string and returns the
+/// canonical state string for the running game, or `None` when the block or
+/// properties are unknown. The default state is obtained by asking for the
+/// bare block id (for example `minecraft:barrier`), which fills properties
+/// added in newer versions and canonicalizes their values. Each property from
+/// the schematic is then applied in turn; properties the current game no
+/// longer knows are dropped instead of making the whole state invalid.
+pub fn normalize_entry_with<F>(entry: &mut PaletteEntry, parse_state: &F)
+where
+    F: Fn(&str) -> Option<String>,
+{
+    normalize_entry(entry);
+    if entry.is_air() {
+        return;
+    }
+    let Some(default_state) = parse_state(&entry.block_id) else {
+        return;
+    };
+    let Some(default_entry) = PaletteEntry::parse_state_string(&default_state) else {
+        return;
+    };
+
+    let mut props: BTreeMap<String, String> =
+        default_entry.properties.iter().cloned().collect();
+    for (key, value) in std::mem::take(&mut entry.properties) {
+        props.insert(key.clone(), value);
+        let ordered: Vec<(String, String)> =
+            props.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let candidate = format_state(&entry.block_id, &ordered);
+        if let Some(canonical) = parse_state(&candidate) {
+            if let Some(canonical_entry) = PaletteEntry::parse_state_string(&canonical) {
+                props = canonical_entry.properties.into_iter().collect();
+            }
+        } else {
+            // Property or value is not accepted by this game version: drop it
+            // and keep the default/previous accepted state.
+            let default_props: BTreeMap<String, String> = default_entry
+                .properties
+                .iter()
+                .cloned()
+                .collect();
+            match default_props.get(&key) {
+                Some(default_value) => {
+                    props.insert(key, default_value.clone());
+                }
+                None => {
+                    props.remove(&key);
+                }
+            }
+        }
+    }
+
+    entry.properties = props.into_iter().collect();
+    entry.canonicalize();
+}
+
+/// Normalize an entry using the running game's block metadata.
+pub fn normalize_entry_with_host(entry: &mut PaletteEntry, host: &dyn ClientHost) {
+    normalize_entry_with(entry, &|state| {
+        host.block_state_id(state)
+            .and_then(|parsed| host.block_state_string(parsed))
+    });
+}
+
+/// Host-independent normalization of a whole schematic (used during file
+/// parsing and in unit tests without a running client).
 pub fn normalize_schematic(schematic: &mut Schematic) {
     for region in &mut schematic.regions {
         for entry in region.palette.entries_mut() {
             normalize_entry(entry);
+        }
+    }
+}
+
+/// Normalize a whole schematic against the running game's block metadata.
+pub fn normalize_schematic_with_host(schematic: &mut Schematic, host: &dyn ClientHost) {
+    for region in &mut schematic.regions {
+        for entry in region.palette.entries_mut() {
+            normalize_entry_with_host(entry, host);
         }
     }
 }
@@ -139,16 +219,68 @@ mod tests {
         );
     }
 
+    /// Tiny test fixture that behaves like the game's parser for the blocks
+    /// exercised here: it fills omitted defaults, rejects unknown values and
+    /// returns canonical, property-sorted state strings.
+    fn fake_game(state: &str) -> Option<String> {
+        let e = PaletteEntry::parse_state_string(state)?;
+        let defaults: &[(&str, &str)] = match e.block_id.as_str() {
+            "minecraft:air" => &[],
+            "minecraft:barrier" => &[("waterlogged", "false")],
+            "minecraft:player_head" => &[("powered", "false"), ("rotation", "0")],
+            "minecraft:trial_spawner" => &[
+                ("ominous", "false"),
+                ("trial_spawner_state", "inactive"),
+            ],
+            "minecraft:stone" => &[],
+            _ => return None,
+        };
+        let mut props: BTreeMap<String, String> = defaults
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        for (key, value) in &e.properties {
+            let allowed = match (e.block_id.as_str(), key.as_str(), value.as_str()) {
+                ("minecraft:barrier", "waterlogged", "true" | "false") => {
+                    Some(("waterlogged", value.as_str()))
+                }
+                ("minecraft:player_head", "powered", "true" | "false") => {
+                    Some(("powered", value.as_str()))
+                }
+                ("minecraft:player_head", "rotation", "0" | "1" | "2" | "3") => {
+                    Some(("rotation", value.as_str()))
+                }
+                ("minecraft:trial_spawner", "ominous", "true" | "false") => {
+                    Some(("ominous", value.as_str()))
+                }
+                (
+                    "minecraft:trial_spawner",
+                    "trial_spawner_state",
+                    "inactive" | "active" | "waiting_for_players" | "ejecting_reward",
+                ) => Some(("trial_spawner_state", value.as_str())),
+                ("minecraft:stone", _, _) => None,
+                _ => return None,
+            };
+            if let Some((k, v)) = allowed {
+                props.insert(k.to_string(), v.to_string());
+            } else {
+                return None;
+            }
+        }
+        let ordered: Vec<(String, String)> = props.into_iter().collect();
+        Some(format_state(&e.block_id, &ordered))
+    }
+
     #[test]
     fn fills_properties_added_in_newer_versions() {
         let mut barrier = entry("minecraft:barrier");
-        normalize_entry(&mut barrier);
+        normalize_entry_with(&mut barrier, &fake_game);
         assert!(barrier
             .properties
             .contains(&("waterlogged".to_string(), "false".to_string())));
 
         let mut head = entry("minecraft:player_head[rotation=3]");
-        normalize_entry(&mut head);
+        normalize_entry_with(&mut head, &fake_game);
         assert!(head
             .properties
             .contains(&("powered".to_string(), "false".to_string())));
@@ -157,7 +289,7 @@ mod tests {
             .contains(&("rotation".to_string(), "3".to_string())));
 
         let mut spawner = entry("minecraft:trial_spawner[trial_spawner_state=active]");
-        normalize_entry(&mut spawner);
+        normalize_entry_with(&mut spawner, &fake_game);
         assert!(spawner
             .properties
             .contains(&("ominous".to_string(), "false".to_string())));
@@ -239,10 +371,11 @@ mod tests {
             &[1, 2, 3, 4],
         )
         .unwrap();
-        let schematic = Schematic::from_regions("OldVersion", vec![region]);
-        let bytes = schematic.to_litematic().unwrap();
-        let loaded = load_schematic(&bytes).unwrap();
-        let entries: Vec<&PaletteEntry> = loaded.regions[0].palette.iter().collect();
+        let mut schematic = Schematic::from_regions("OldVersion", vec![region]);
+        // The loader performs host-independent aliasing; the host-facing pass
+        // fills defaults from the running game's block metadata.
+        normalize_schematic_with(&mut schematic, &fake_game);
+        let entries: Vec<&PaletteEntry> = schematic.regions[0].palette.iter().collect();
 
         let grass = entries
             .iter()
@@ -274,5 +407,26 @@ mod tests {
         assert!(head
             .properties
             .contains(&("powered".to_string(), "false".to_string())));
+
+        // Keep the round-trip path exercised as well.
+        let bytes = schematic.to_litematic().unwrap();
+        let loaded = load_schematic(&bytes).unwrap();
+        let grass_loaded = loaded.regions[0]
+            .palette
+            .iter()
+            .find(|e| e.block_id == "minecraft:short_grass")
+            .unwrap();
+        assert_eq!(grass_loaded.block_id, "minecraft:short_grass");
+    }
+
+    fn normalize_schematic_with<F: Fn(&str) -> Option<String>>(
+        schematic: &mut Schematic,
+        parse_state: &F,
+    ) {
+        for region in &mut schematic.regions {
+            for entry in region.palette.entries_mut() {
+                normalize_entry_with(entry, parse_state);
+            }
+        }
     }
 }

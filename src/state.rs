@@ -246,6 +246,15 @@ impl ModState {
         Ok(arc)
     }
 
+    /// Normalize every cached schematic against the running game's block
+    /// metadata (fills properties added in newer versions and drops stale ones).
+    pub fn normalize_schemas_with_host(&mut self, host: &dyn mod_api::ClientHost) {
+        for schema in self.schemas.values_mut() {
+            let schematic = Arc::make_mut(schema);
+            crate::version_compat::normalize_schematic_with_host(schematic, host);
+        }
+    }
+
     /// Найти ключ схемы в кэше (без учёта регистра и расширения).
     pub fn find_schema_key(&self, name: &str) -> Option<String> {
         let target = normalize_schema_key(name);

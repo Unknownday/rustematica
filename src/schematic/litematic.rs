@@ -536,7 +536,7 @@ mod tests {
         let stairs = region.entry_at(-1 + 2, 2, -3 + 1).unwrap();
         assert_eq!(
             stairs.state_string(),
-            "minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]"
+            "minecraft:oak_stairs[facing=east,half=bottom]"
         );
     }
 

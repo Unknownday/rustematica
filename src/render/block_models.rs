@@ -1,28 +1,27 @@
-//! Резолвинг blockstate JSON -> ванильные модели блоков и их трансформации.
+//! Runtime blockstate parsing and model resolution.
 //!
-//! Модели заранее регистрируются в `standalone_models` (см. `vanilla_models_gen.rs`),
-//! а во время рендера blockstate читается через `ResourcesHost::resource` и
-//! сопоставляется с состоянием блока схемы.
+//! Blockstate JSON is read from the player's own client resources at runtime.
+//! The only compile-time knowledge here is naming rules used to ask the host
+//! to bake candidate standalone models; no vanilla model or blockstate table
+//! is bundled with the mod.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mod_api::{ClientHost, Identifier, ModelRef, PackType};
 
 use crate::json::{parse_json, Json};
 use crate::schematic::palette::PaletteEntry;
 
-use super::vanilla_models_gen::{all_vanilla_models, vanilla_block_models, VANILLA_BLOCK_MODELS};
-
-/// Одна часть модели блока с поворотами blockstate (в четвертях оборота).
+/// One part of a block state: a model id and its blockstate rotation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelPart {
-    /// Идентификатор модели (`minecraft:block/oak_stairs`).
+    /// Model identifier (`minecraft:block/oak_stairs`).
     pub model: String,
-    /// Поворот по X (0..4).
+    /// Rotation around X (0..4).
     pub x: u8,
-    /// Поворот по Y (0..4).
+    /// Rotation around Y (0..4).
     pub y: u8,
-    /// Поворот по Z (0..4).
+    /// Rotation around Z (0..4).
     pub z: u8,
 }
 
@@ -45,7 +44,8 @@ enum BlockstateDef {
     Multipart(Vec<(Option<Cond>, ModelPart)>),
 }
 
-/// Кэш резолвинга блоков и моделей. Очищается при перезагрузке ресурсов.
+/// Caches blockstate definitions, resolved parts and resolved model handles.
+/// Cleared on every resource reload or model bake.
 #[derive(Default)]
 pub struct BlockModelResolver {
     defs: HashMap<String, Option<BlockstateDef>>,
@@ -54,24 +54,22 @@ pub struct BlockModelResolver {
 }
 
 impl BlockModelResolver {
-    /// Создать пустой резолвер.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Сбросить все кэши (после перезагрузки ресурсов).
     pub fn clear(&mut self) {
         self.defs.clear();
         self.state_parts.clear();
         self.models.clear();
     }
 
-    /// Забыть одну модель (например, если handle устарел).
     pub fn forget_model(&mut self, model_id: &str) {
         self.models.remove(model_id);
     }
 
-    /// Разрешить строку состояния блока в список частей моделей.
+    /// Read the blockstate definition from the player's resources and resolve
+    /// the parts selected by `raw_state_string`.
     pub fn resolve_parts(
         &mut self,
         host: &dyn ClientHost,
@@ -80,26 +78,15 @@ impl BlockModelResolver {
         if let Some(parts) = self.state_parts.get(raw_state_string) {
             return parts.clone();
         }
-        // Нормализуем состояние (в т.ч. если запись пришла не через load_schematic),
-        // затем канонизируем через хост; при невалидном состоянии берём дефолт блока.
-        let normalized = PaletteEntry::parse_state_string(raw_state_string).map(|mut entry| {
-            crate::version_compat::normalize_entry(&mut entry);
-            entry
-        });
-        let base_string = normalized
-            .as_ref()
-            .map(PaletteEntry::state_string)
-            .unwrap_or_else(|| raw_state_string.to_string());
-        let mut canonical = canonical_state_string(host, &base_string);
-        if host.block_state_id(&canonical).is_none() {
-            if let Some(entry) = normalized.as_ref() {
-                if let Some(default_state) =
-                    crate::version_defaults_gen::vanilla_default_state(&entry.block_id)
-                {
-                    canonical = default_state.to_string();
-                }
-            }
-        }
+
+        let Some(mut entry) = PaletteEntry::parse_state_string(raw_state_string) else {
+            self.state_parts
+                .insert(raw_state_string.to_string(), Vec::new());
+            return Vec::new();
+        };
+        crate::version_compat::normalize_entry_with_host(&mut entry, host);
+        let normalized = entry.state_string();
+        let canonical = canonical_state_string(host, &normalized);
         let Some(entry) = PaletteEntry::parse_state_string(&canonical) else {
             self.state_parts
                 .insert(raw_state_string.to_string(), Vec::new());
@@ -121,12 +108,18 @@ impl BlockModelResolver {
         parts
     }
 
-    /// Получить `ModelRef` для идентификатора модели (с кэшированием).
+    /// Resolve a baked standalone model handle. Must be called during setup,
+    /// a resource reload, or while rendering (never cached across a bake).
     pub fn resolve_model(&mut self, host: &dyn ClientHost, model_id: &str) -> Option<ModelRef> {
         if let Some(cached) = self.models.get(model_id) {
             return *cached;
         }
-        let result = Identifier::parse(model_id)
+        let namespaced = if model_id.contains(':') {
+            model_id.to_string()
+        } else {
+            format!("minecraft:{model_id}")
+        };
+        let result = Identifier::parse(&namespaced)
             .ok()
             .and_then(|id| host.render_assets().model(&id).ok());
         self.models.insert(model_id.to_string(), result);
@@ -134,52 +127,486 @@ impl BlockModelResolver {
     }
 }
 
-/// Все ванильные модели (для регистрации в `standalone_models`).
-pub fn all_registered_vanilla_models() -> impl Iterator<Item = &'static str> {
-    all_vanilla_models()
-}
+/// Generate candidate model identifiers for a registered block id using
+/// naming conventions only. These are requested from the host's model bake
+/// (`standalone_models`); the actual blockstate files, model geometry and
+/// sprites still come from the player's resources at runtime.
+pub fn candidate_models_for_block(block_id: &str) -> Vec<String> {
+    let namespaced = if block_id.contains(':') {
+        block_id.to_string()
+    } else {
+        format!("minecraft:{block_id}")
+    };
+    let Some((ns, path)) = namespaced.split_once(':') else {
+        return Vec::new();
+    };
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    let mut add = |sub: &str| {
+        out.insert(format!("{ns}:block/{sub}"));
+    };
 
-/// Есть ли блок в ванильной таблице моделей.
-pub fn is_known_vanilla_block(block_id: &str) -> bool {
-    VANILLA_BLOCK_MODELS
-        .binary_search_by(|(b, _)| b.cmp(&block_id))
-        .is_ok()
-}
+    // Waxed copper blocks and infested stone blocks reuse their unwaxed /
+    // uninfested model files.
+    let mut variants: Vec<String> = Vec::new();
+    if let Some(unwaxed) = path.strip_prefix("waxed_") {
+        variants.push(unwaxed.to_string());
+    } else if let Some(plain) = path.strip_prefix("infested_") {
+        variants.push(plain.to_string());
+    } else {
+        variants.push(path.to_string());
+    }
 
-/// Эвристические модели для блоков вне ванильной таблицы (моды/новые блоки).
-pub fn heuristic_models_for_block(block_id: &str) -> Vec<String> {
-    let (ns, path) = block_id.split_once(':').unwrap_or(("minecraft", block_id));
-    let mut out = vec![format!("{ns}:block/{path}")];
-    if path.ends_with("_stairs") {
-        out.push(format!("{ns}:block/{path}_inner"));
-        out.push(format!("{ns}:block/{path}_outer"));
-    } else if path.ends_with("_slab") {
-        out.push(format!("{ns}:block/{path}_top"));
-    } else if path.ends_with("_fence") {
-        out.push(format!("{ns}:block/{path}_post"));
-        out.push(format!("{ns}:block/{path}_side"));
-    } else if path.ends_with("_wall") {
-        out.push(format!("{ns}:block/{path}_post"));
-        out.push(format!("{ns}:block/{path}_side"));
-        out.push(format!("{ns}:block/{path}_side_tall"));
-    } else if path.ends_with("_door") {
-        for suffix in ["bottom_left", "bottom_right", "top_left", "top_right"] {
-            out.push(format!("{ns}:block/{path}_{suffix}"));
+    for p in &variants {
+        let p = p.as_str();
+
+        let special_base = p.ends_with("_banner")
+            || p.ends_with("_bed")
+            || p == "candle"
+            || p.ends_with("_candle")
+            || p.ends_with("_door")
+            || p.ends_with("_trapdoor")
+            || p.ends_with("_fence")
+            || p.ends_with("_wall")
+            || p.ends_with("_pane")
+            || p.ends_with("_bars")
+            || (p.ends_with("_head") || p.ends_with("_skull")) && p != "piston_head"
+            || (p.ends_with("_sign")
+                && !p.contains("_wall_sign")
+                && !p.contains("_wall_hanging_sign"))
+            || (p.ends_with("_hanging_sign") && !p.contains("_wall_hanging_sign"))
+            || p == "snow"
+            || matches!(
+                p,
+                "bamboo"
+                    | "bee_nest"
+                    | "beehive"
+                    | "bell"
+                    | "bubble_column"
+                    | "cave_air"
+                    | "void_air"
+                    | "repeater"
+                    | "powder_snow_cauldron"
+                    | "water_cauldron"
+                    | "nether_wart"
+                    | "sweet_berry_bush"
+                    | "small_dripleaf"
+                    | "scaffolding"
+                    | "suspicious_gravel"
+                    | "suspicious_sand"
+                    | "light"
+                    | "tripwire"
+                    | "sulfur_spike"
+                    | "test_block"
+            )
+            || (p.ends_with("_log") && p.contains("cherry"))
+            || p == "frosted_ice"
+            || p == "leaf_litter"
+            || p == "pink_petals"
+            || p == "wildflowers"
+            || p == "respawn_anchor"
+            || p == "cocoa"
+            || p == "shelf_mushroom"
+            || p == "fire"
+            || p == "soul_fire"
+            || p == "redstone_wire"
+            || p == "pointed_dripstone"
+            || p == "nether_portal"
+            || p == "pitcher_crop"
+            || p.ends_with("_crops")
+            || matches!(
+                p,
+                "beetroots"
+                    | "carrots"
+                    | "potatoes"
+                    | "wheat"
+                    | "melon_stem"
+                    | "pumpkin_stem"
+                    | "torchflower_crop"
+            )
+            || (p.starts_with("tall_") && p != "tall_dry_grass")
+            || matches!(
+                p,
+                "large_fern" | "lilac" | "peony" | "rose_bush" | "sunflower" | "pitcher_plant"
+            );
+        if !special_base {
+            add(p);
         }
-    } else if path.ends_with("_trapdoor") {
-        out.push(format!("{ns}:block/{path}_open"));
-        out.push(format!("{ns}:block/{path}_top"));
+
+        if p == "candle_cake" || p.ends_with("_candle_cake") {
+            add(&format!("{p}_lit"));
+        } else if p == "candle" || p.ends_with("_candle") {
+            for count in ["one_candle", "two_candles", "three_candles", "four_candles"] {
+                add(&format!("{p}_{count}"));
+                add(&format!("{p}_{count}_lit"));
+            }
+        } else if p.ends_with("_banner") {
+            add("banner");
+        } else if p == "piston_head" {
+            add(&format!("{p}_short"));
+            add(&format!("{p}_sticky"));
+            add(&format!("{p}_short_sticky"));
+        } else if p.ends_with("_head") || p.ends_with("_skull") {
+            add("skull");
+        } else if p.ends_with("_bed") {
+            add(&format!("{p}_foot"));
+            add(&format!("{p}_head"));
+        } else if p.ends_with("_slab") {
+            // Double slabs use the full-block model, which is not derivable
+            // from the slab id for every material; only register the slab's
+            // own two models. A double slab with an unresolved full model
+            // falls back to the coloured cube path.
+            add(&format!("{p}_top"));
+        } else if p.ends_with("_stairs") {
+            add(&format!("{p}_inner"));
+            add(&format!("{p}_outer"));
+        } else if p.ends_with("_fence_gate") {
+            for suffix in ["_open", "_wall", "_wall_open"] {
+                add(&format!("{p}{suffix}"));
+            }
+        } else if p.ends_with("_fence") {
+            add(&format!("{p}_post"));
+            if p.starts_with("bamboo") {
+                for dir in ["north", "south", "east", "west"] {
+                    add(&format!("{p}_side_{dir}"));
+                }
+            } else {
+                add(&format!("{p}_side"));
+            }
+        } else if p.ends_with("_wall") {
+            add(&format!("{p}_post"));
+            add(&format!("{p}_side"));
+            add(&format!("{p}_side_tall"));
+        } else if p.ends_with("_door") {
+            for half in ["bottom", "top"] {
+                for hinge in ["left", "right"] {
+                    add(&format!("{p}_{half}_{hinge}"));
+                    add(&format!("{p}_{half}_{hinge}_open"));
+                }
+            }
+        } else if p.ends_with("_trapdoor") {
+            add(&format!("{p}_bottom"));
+            add(&format!("{p}_top"));
+            add(&format!("{p}_open"));
+        } else if p.ends_with("_button") {
+            add(&format!("{p}_pressed"));
+        } else if p.ends_with("_pressure_plate") {
+            add(&format!("{p}_down"));
+        } else if p.ends_with("_hanging_sign") {
+            if !p.contains("_wall_hanging_sign") {
+                for i in 0..4 {
+                    add(&format!("{p}_rot_{i}"));
+                    add(&format!("{p}_attached_rot_{i}"));
+                }
+            }
+        } else if p.ends_with("_sign") {
+            if !p.contains("_wall_sign") {
+                for i in 0..4 {
+                    add(&format!("{p}_rot_{i}"));
+                }
+            }
+        } else if p.ends_with("_pane") {
+            for suffix in ["post", "side", "side_alt", "noside", "noside_alt"] {
+                add(&format!("{p}_{suffix}"));
+            }
+        } else if p.ends_with("_bars") {
+            for suffix in ["cap", "cap_alt", "post", "post_ends", "side", "side_alt"] {
+                add(&format!("{p}_{suffix}"));
+            }
+        } else if p.ends_with("_bulb") {
+            add(&format!("{p}_lit"));
+            add(&format!("{p}_powered"));
+            add(&format!("{p}_lit_powered"));
+        } else if p.ends_with("_lantern") && p != "jack_o_lantern" && p != "sea_lantern" {
+            add(&format!("{p}_hanging"));
+        } else if p.ends_with("lightning_rod") {
+            if p == "lightning_rod" {
+                add(&format!("{p}_on"));
+            }
+            add("lightning_rod_on");
+        } else if p.ends_with("_sensor") {
+            add(&format!("{p}_active"));
+            add(&format!("{p}_inactive"));
+        } else if p.ends_with("_shelf") {
+            for suffix in ["center", "left", "right", "unconnected", "unpowered"] {
+                add(&format!("{p}_{suffix}"));
+            }
+        } else if p.ends_with("_command_block") || p == "command_block" {
+            add(&format!("{p}_conditional"));
+        } else if p.ends_with("_log") {
+            if p.contains("cherry") {
+                add(&format!("{p}_x"));
+                add(&format!("{p}_y"));
+                add(&format!("{p}_z"));
+            } else {
+                add(&format!("{p}_horizontal"));
+            }
+        } else if p.ends_with("_block") && p.contains("bamboo") {
+            add(&format!("{p}_x"));
+            add(&format!("{p}_y"));
+            add(&format!("{p}_z"));
+        } else if p.ends_with("_rail") || p == "rail" {
+            add(&format!("{p}_raised_ne"));
+            add(&format!("{p}_raised_sw"));
+            if p == "rail" {
+                add(&format!("{p}_corner"));
+            } else {
+                add(&format!("{p}_on"));
+                add(&format!("{p}_on_raised_ne"));
+                add(&format!("{p}_on_raised_sw"));
+            }
+        } else if p.ends_with("_furnace") {
+            add(&format!("{p}_on"));
+        } else if p == "snow" {
+            add("snow_block");
+            for height in [2, 4, 6, 8, 10, 12, 14] {
+                add(&format!("snow_height{height}"));
+            }
+        } else if p == "frosted_ice" {
+            for stage in 0..4 {
+                add(&format!("{p}_{stage}"));
+            }
+        } else if matches!(p, "leaf_litter" | "pink_petals" | "wildflowers") {
+            for count in 1..5 {
+                add(&format!("{p}_{count}"));
+            }
+        } else if p == "respawn_anchor" {
+            for charge in 0..5 {
+                add(&format!("{p}_{charge}"));
+            }
+        } else if p == "shelf_mushroom" {
+            for stage in 0..2 {
+                add(&format!("{p}_stage{stage}"));
+            }
+        } else if p == "cocoa" {
+            for stage in 0..3 {
+                add(&format!("{p}_stage{stage}"));
+            }
+        } else if p == "torchflower_crop" {
+            for stage in 0..2 {
+                add(&format!("{p}_stage{stage}"));
+            }
+        } else if p == "nether_wart" {
+            for stage in 0..3 {
+                add(&format!("{p}_stage{stage}"));
+            }
+        } else if p == "sweet_berry_bush" {
+            for stage in 0..4 {
+                add(&format!("{p}_stage{stage}"));
+            }
+        } else if p == "beetroots" || p == "carrots" || p == "potatoes" || p == "wheat" {
+            for stage in 0..4 {
+                add(&format!("{p}_stage{stage}"));
+            }
+        } else if p == "melon_stem" || p == "pumpkin_stem" {
+            for stage in 0..8 {
+                add(&format!("{p}_stage{stage}"));
+            }
+        } else if p.ends_with("_crops") {
+            for stage in 0..8 {
+                add(&format!("{p}_stage{stage}"));
+            }
+        } else if p == "pitcher_crop" {
+            for half in ["bottom", "top"] {
+                for stage in 0..5 {
+                    add(&format!("{p}_{half}_stage_{stage}"));
+                }
+            }
+        } else if p == "powder_snow_cauldron" || p == "water_cauldron" {
+            add(&format!("{p}_level1"));
+            add(&format!("{p}_level2"));
+            add(&format!("{p}_full"));
+        } else if p == "small_dripleaf" {
+            add(&format!("{p}_top"));
+            add(&format!("{p}_bottom"));
+        } else if p == "scaffolding" {
+            add(&format!("{p}_stable"));
+            add(&format!("{p}_unstable"));
+        } else if p == "suspicious_gravel" || p == "suspicious_sand" {
+            for stage in 0..4 {
+                add(&format!("{p}_{stage}"));
+            }
+        } else if p == "light" {
+            for level in 0..16 {
+                add(&format!("{p}_{level:02}"));
+            }
+        } else if p == "sulfur_spike" {
+            for direction in ["up", "down"] {
+                for kind in ["tip_merge", "tip", "frustum", "middle", "base"] {
+                    add(&format!("{p}_{direction}_{kind}"));
+                }
+            }
+        } else if p.starts_with("tall_") && p != "tall_dry_grass"
+            || matches!(
+                p,
+                "large_fern" | "lilac" | "peony" | "rose_bush" | "sunflower" | "pitcher_plant"
+            )
+        {
+            add(&format!("{p}_top"));
+            add(&format!("{p}_bottom"));
+        } else if p == "turtle_egg" {
+            for crack in ["slightly_cracked_", "very_cracked_"] {
+                add(&format!("{crack}turtle_egg"));
+            }
+            for count in ["two_", "three_", "four_"] {
+                for crack in ["", "slightly_cracked_", "very_cracked_"] {
+                    add(&format!("{count}{crack}turtle_eggs"));
+                }
+            }
+        } else if p == "sea_pickle" {
+            add("dead_sea_pickle");
+            for count in ["two_", "three_", "four_"] {
+                add(&format!("{count}sea_pickles"));
+                add(&format!("{count}dead_sea_pickles"));
+            }
+        } else if p == "redstone_wire" {
+            for suffix in ["dot", "side0", "side1", "side_alt0", "side_alt1", "up"] {
+                add(&format!("redstone_dust_{suffix}"));
+            }
+        } else if p == "repeater" {
+            for ticks in 1..5 {
+                let base = format!("repeater_{ticks}tick");
+                add(&base);
+                for on in ["", "_on"] {
+                    for locked in ["", "_locked"] {
+                        add(&format!("{base}{on}{locked}"));
+                    }
+                }
+            }
+        } else if p == "comparator" {
+            add(&format!("{p}_on"));
+            add(&format!("{p}_subtract"));
+            add(&format!("{p}_on_subtract"));
+        } else if matches!(p, "dispenser" | "dropper") {
+            add(&format!("{p}_vertical"));
+        } else if p == "barrel" {
+            add(&format!("{p}_open"));
+        } else if p == "campfire" || p == "soul_campfire" {
+            add("campfire_off");
+        } else if matches!(p, "bee_nest" | "beehive") {
+            add(&format!("{p}_empty"));
+            add(&format!("{p}_honey"));
+        } else if p == "bubble_column" {
+            add("water");
+        } else if matches!(p, "cave_air" | "void_air") {
+            add("air");
+        } else if p == "bell" {
+            for suffix in ["between_walls", "ceiling", "floor", "wall"] {
+                add(&format!("{p}_{suffix}"));
+            }
+        } else if p == "big_dripleaf" {
+            add(&format!("{p}_full_tilt"));
+            add(&format!("{p}_partial_tilt"));
+        } else if p == "cake" {
+            for slice in 1..7 {
+                add(&format!("{p}_slice{slice}"));
+            }
+        } else if p == "composter" {
+            for level in 1..8 {
+                add(&format!("{p}_contents{level}"));
+            }
+            add(&format!("{p}_contents_ready"));
+        } else if p == "crafter" {
+            add(&format!("{p}_crafting"));
+            add(&format!("{p}_crafting_triggered"));
+            add(&format!("{p}_triggered"));
+        } else if p == "creaking_heart" {
+            for state in ["awake", "dormant"] {
+                add(&format!("{p}_{state}"));
+                add(&format!("{p}_{state}_horizontal"));
+            }
+            add(&format!("{p}_horizontal"));
+        } else if p == "daylight_detector" {
+            add(&format!("{p}_inverted"));
+        } else if matches!(p, "bedrock" | "deepslate") {
+            add(&format!("{p}_mirrored"));
+        } else if p == "brewing_stand" {
+            for n in 0..3 {
+                add(&format!("{p}_bottle{n}"));
+                add(&format!("{p}_empty{n}"));
+            }
+        } else if p == "chiseled_bookshelf" {
+            for occupied in ["empty", "occupied"] {
+                for half in ["top", "bottom"] {
+                    for slot in ["left", "mid", "right"] {
+                        add(&format!("{p}_{occupied}_slot_{half}_{slot}"));
+                    }
+                }
+            }
+        } else if p == "chorus_plant" {
+            add(&format!("{p}_side"));
+            add(&format!("{p}_noside"));
+            for n in 1..4 {
+                add(&format!("{p}_noside{n}"));
+            }
+        } else if p == "chorus_flower" {
+            add(&format!("{p}_dead"));
+        } else if p == "fire" || p == "soul_fire" {
+            let kinds: &[&str] = if p == "soul_fire" {
+                &["floor", "side", "side_alt"]
+            } else {
+                &["floor", "side", "side_alt", "up", "up_alt"]
+            };
+            for kind in kinds {
+                for frame in 0..2 {
+                    add(&format!("{p}_{kind}{frame}"));
+                }
+            }
+        } else if matches!(p, "glow_item_frame" | "item_frame") {
+            add(&format!("{p}_map"));
+        } else if p == "nether_portal" {
+            add(&format!("{p}_ns"));
+            add(&format!("{p}_ew"));
+        } else if p == "end_portal_frame" {
+            add(&format!("{p}_filled"));
+        } else if p == "farmland" {
+            add(&format!("{p}_moist"));
+        } else if p == "dried_ghast" {
+            for hydration in 0..4 {
+                add(&format!("{p}_hydration_{hydration}"));
+            }
+        } else if p == "pointed_dripstone" {
+            for direction in ["up", "down"] {
+                for kind in ["tip_merge", "tip", "frustum", "middle", "base"] {
+                    add(&format!("{p}_{direction}_{kind}"));
+                }
+            }
+        } else if p == "bamboo" {
+            add(&format!("{p}_large_leaves"));
+            add(&format!("{p}_small_leaves"));
+            for height in 1..5 {
+                for age in 0..2 {
+                    add(&format!("{p}{height}_age{age}"));
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Naming heuristic used when a block has no blockstate resource available.
+pub fn heuristic_models_for_block(block_id: &str) -> Vec<String> {
+    let mut out = candidate_models_for_block(block_id);
+    // Keep only the core model and its closest structural variants for the
+    // fallback path; all candidates were already requested at registration.
+    let base = if block_id.contains(':') {
+        block_id.to_string()
+    } else {
+        format!("minecraft:{block_id}")
+    };
+    let (ns, path) = match base.split_once(':') {
+        Some(parts) => parts,
+        None => return out,
+    };
+    let keep_prefix = format!("{ns}:block/{path}");
+    out.retain(|m| {
+        m.starts_with(&keep_prefix)
+            || m == &format!("{ns}:block/banner")
+            || m == &format!("{ns}:block/skull")
+    });
+    if !out.iter().any(|m| m == &keep_prefix) {
+        out.insert(0, keep_prefix);
     }
     out
-}
-
-/// Модели для блока из ванильной таблицы либо эвристика.
-pub fn models_for_block(block_id: &str) -> Vec<String> {
-    let known = vanilla_block_models(block_id);
-    if !known.is_empty() {
-        return known.iter().map(|s| s.to_string()).collect();
-    }
-    heuristic_models_for_block(block_id)
 }
 
 fn canonical_state_string(host: &dyn ClientHost, raw: &str) -> String {
@@ -194,7 +621,12 @@ fn fallback_parts(block_id: &str) -> Vec<ModelPart> {
 }
 
 fn blockstate_resource_id(block_id: &str) -> Option<Identifier> {
-    let (ns, path) = block_id.split_once(':')?;
+    let with_ns = if block_id.contains(':') {
+        block_id.to_string()
+    } else {
+        format!("minecraft:{block_id}")
+    };
+    let (ns, path) = with_ns.split_once(':')?;
     Identifier::parse(&format!("{ns}:blockstates/{path}.json")).ok()
 }
 
@@ -212,10 +644,15 @@ fn turn_quarters(value: Option<&Json>) -> u8 {
 }
 
 fn parse_model_part(value: &Json) -> Option<ModelPart> {
-    let model = value.get_str("model")?.trim().to_string();
+    let model = value.get_str("model")?.trim();
     if model.is_empty() {
         return None;
     }
+    let model = if model.contains(':') {
+        model.to_string()
+    } else {
+        format!("minecraft:{model}")
+    };
     Some(ModelPart::new(
         model,
         turn_quarters(value.get("x")),
@@ -388,8 +825,8 @@ fn resolve_def(def: &BlockstateDef, props: &BTreeMap<String, String>) -> Vec<Mod
     }
 }
 
-/// Матрица поворота blockstate (X, Y, Z в четвертях оборота), как в ванильном
-/// `BlockModelTransform`: строки результирующей матрицы 3x3.
+/// Blockstate rotation matrix (X, Y, Z quarter turns), matching vanilla's
+/// blockstate rotation order.
 pub(crate) fn rotation_matrix(x: u8, y: u8, z: u8) -> [[f64; 3]; 3] {
     let mut rows = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for (axis, turns) in [x % 4, y % 4, z % 4].into_iter().enumerate() {
@@ -404,7 +841,7 @@ pub(crate) fn rotation_matrix(x: u8, y: u8, z: u8) -> [[f64; 3]; 3] {
     rows
 }
 
-/// 3x4-матрица для `ModelInstance`: поворот вокруг центра блока (0.5, 0.5, 0.5).
+/// 3x4 transform for `ModelInstance`, rotating around the block centre.
 pub fn model_transform(part: &ModelPart) -> [f32; 12] {
     let m = rotation_matrix(part.x, part.y, part.z);
     let c = 0.5f64;
@@ -425,8 +862,10 @@ mod tests {
 
     #[test]
     fn rotation_identity_and_y_turns() {
-        assert_eq!(rotation_matrix(0, 0, 0), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-        // y=1 (axis 1: a=2, b=0): rows[2]=rows[0], rows[0]=-rows[2].
+        assert_eq!(
+            rotation_matrix(0, 0, 0),
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        );
         let y1 = rotation_matrix(0, 1, 0);
         assert_eq!(y1[0], [-0.0, -0.0, -1.0]);
         assert_eq!(y1[1], [0.0, 1.0, 0.0]);
@@ -478,29 +917,51 @@ mod tests {
     }
 
     #[test]
-    fn vanilla_table_covers_models_for_stairs_and_concrete() {
-        assert!(is_known_vanilla_block("minecraft:oak_stairs"));
-        assert!(is_known_vanilla_block("minecraft:white_concrete"));
-        assert!(!is_known_vanilla_block("mymod:unknown_block"));
-        let stairs = models_for_block("minecraft:oak_stairs");
+    fn candidate_naming_rules_cover_common_block_families() {
+        let stairs = candidate_models_for_block("minecraft:oak_stairs");
         assert!(stairs.iter().any(|m| m == "minecraft:block/oak_stairs"));
         assert!(stairs.iter().any(|m| m == "minecraft:block/oak_stairs_inner"));
         assert!(stairs.iter().any(|m| m == "minecraft:block/oak_stairs_outer"));
-        let concrete = models_for_block("minecraft:white_concrete");
-        assert!(concrete.iter().any(|m| m == "minecraft:block/white_concrete"));
-        let custom = heuristic_models_for_block("mymod:my_slab");
-        assert!(custom.iter().any(|m| m == "mymod:block/my_slab"));
-        assert!(custom.iter().any(|m| m == "mymod:block/my_slab_top"));
+
+        let slab = candidate_models_for_block("minecraft:oak_slab");
+        assert!(slab.iter().any(|m| m == "minecraft:block/oak_slab"));
+        assert!(slab.iter().any(|m| m == "minecraft:block/oak_slab_top"));
+
+        let fence = candidate_models_for_block("minecraft:oak_fence");
+        assert!(fence.iter().any(|m| m == "minecraft:block/oak_fence_post"));
+        assert!(fence.iter().any(|m| m == "minecraft:block/oak_fence_side"));
+
+        let door = candidate_models_for_block("minecraft:oak_door");
+        assert!(door.iter().any(|m| m == "minecraft:block/oak_door_bottom_left_open"));
+        assert!(door.iter().any(|m| m == "minecraft:block/oak_door_top_right"));
+
+        let waxed = candidate_models_for_block("minecraft:waxed_oxidized_copper_door");
+        assert!(waxed
+            .iter()
+            .any(|m| m == "minecraft:block/oxidized_copper_door_bottom_left"));
+
+        let candle = candidate_models_for_block("minecraft:red_candle");
+        assert!(candle
+            .iter()
+            .any(|m| m == "minecraft:block/red_candle_two_candles_lit"));
+
+        let shelf = candidate_models_for_block("minecraft:oak_shelf");
+        assert!(shelf.iter().any(|m| m == "minecraft:block/oak_shelf_unpowered"));
+
+        let custom = candidate_models_for_block("mymod:my_stairs");
+        assert!(custom.iter().any(|m| m == "mymod:block/my_stairs_inner"));
     }
 
     #[test]
     fn transform_keeps_block_center() {
         let part = ModelPart::new("minecraft:block/oak_stairs".into(), 2, 1, 0);
         let t = model_transform(&part);
-        // Центр (0.5,0.5,0.5) должен остаться на месте.
         for row in 0..3 {
             let p = [0.5, 0.5, 0.5];
-            let v = t[row * 4] * p[0] + t[row * 4 + 1] * p[1] + t[row * 4 + 2] * p[2] + t[row * 4 + 3];
+            let v = t[row * 4] * p[0]
+                + t[row * 4 + 1] * p[1]
+                + t[row * 4 + 2] * p[2]
+                + t[row * 4 + 3];
             assert!((v - 0.5).abs() < 1e-6, "row {row} -> {v}");
         }
     }

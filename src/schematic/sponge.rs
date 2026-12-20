@@ -315,7 +315,7 @@ mod tests {
         let stairs = region.entry_at(0, 1, 0).unwrap();
         assert_eq!(
             stairs.state_string(),
-            "minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]"
+            "minecraft:oak_stairs[facing=east,half=bottom]"
         );
         assert_eq!(region.entry_at(0, 0, 0).unwrap().block_id, "minecraft:air");
     }

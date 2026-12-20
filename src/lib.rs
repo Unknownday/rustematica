@@ -19,15 +19,14 @@ pub mod state;
 pub mod compare;
 pub mod screens;
 pub mod version_compat;
-pub mod version_defaults_gen;
 
 #[cfg(test)]
 mod integration_tests;
 
 pub use config::Config;
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, RwLock};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use mod_api::{self, Hooks};
 use uuid::Uuid;
@@ -47,16 +46,10 @@ use crate::state::{ComparisonCache, ModState};
 /// Основной хуки мода.
 #[derive(Default)]
 pub struct SchematicHooks {
-    /// Глобальное состояние.
+    /// Global mod state.
     state: Arc<Mutex<ModState>>,
-    /// Handle для render pipeline.
-    pipeline_handle: Arc<RwLock<Option<mod_api::RenderPipelineRef>>>,
-    /// Ghost renderer state (model cache, etc.).
+    /// Ghost renderer state (runtime blockstate and model caches).
     ghost_renderer: Arc<Mutex<render::GhostRendererState>>,
-    /// Текстурированные pipeline для полупрозрачных блоков: sprite -> handle.
-    textured_pipelines: Arc<Mutex<HashMap<String, mod_api::RenderPipelineRef>>>,
-    /// Запечённые квады моделей (заполняется в `modify_baking_result`).
-    baked_quads: Arc<Mutex<render::BakedQuadCache>>,
 }
 
 /// ID мода для хуков Horizon.
@@ -77,55 +70,22 @@ fn short_dim(dim: &str) -> &str {
     dim.strip_prefix("minecraft:").unwrap_or(dim)
 }
 
-/// Дополнительные (не ванильные) модели блоков из схем, которые нужно
-/// зарегистрировать как standalone и захватить при запекании.
-fn extra_standalone_models(state: &ModState) -> Vec<String> {
-    let mut extra = std::collections::BTreeSet::new();
+/// Collect candidate standalone model ids for every block referenced by the
+/// loaded schematics. The host's block registry is handled separately in
+/// `standalone_models`, so schematics loaded later also have candidates.
+fn schema_candidate_models(state: &ModState) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
     for schema in state.schemas.values() {
         for region in &schema.regions {
             for entry in region.palette.iter() {
-                if entry.is_air() || render::is_known_vanilla_block(&entry.block_id) {
+                if entry.is_air() {
                     continue;
                 }
-                for model in render::heuristic_models_for_block(&entry.block_id) {
-                    extra.insert(model);
-                }
+                out.extend(render::candidate_models_for_block(&entry.block_id));
             }
         }
     }
-    extra.into_iter().collect()
-}
-
-/// Все спрайты, требующие текстурированного pipeline для блоков из схем.
-fn schema_render_sprites(state: &ModState) -> std::collections::BTreeSet<String> {
-    let mut block_ids: Vec<&str> = Vec::new();
-    for schema in state.schemas.values() {
-        for region in &schema.regions {
-            for entry in region.palette.iter() {
-                if !entry.is_air() {
-                    block_ids.push(entry.block_id.as_str());
-                }
-            }
-        }
-    }
-    render::sprites_for_blocks(block_ids)
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-}
-
-fn resolve_textured_pipelines(
-    host: &dyn mod_api::ClientHost,
-) -> HashMap<String, mod_api::RenderPipelineRef> {
-    let mut map = HashMap::new();
-    for sprite in render::translucent_sprites() {
-        if let Some(id) = render::textured_pipeline_id(sprite) {
-            if let Ok(handle) = host.render_assets().render_pipeline(&id) {
-                map.insert(sprite.to_string(), handle);
-            }
-        }
-    }
-    map
+    out
 }
 
 fn dye_rgb(name: &str) -> u32 {
@@ -271,6 +231,13 @@ fn load_all_schemas(state: &mut ModState) {
 
     let log_path = state.storage.base_dir.join("debug.log");
     let _ = std::fs::write(&log_path, log);
+}
+
+/// Load schematics from storage and normalize their palette states against the
+/// running game's block metadata.
+fn load_all_schemas_with_host(host: &dyn mod_api::ClientHost, state: &mut ModState) {
+    load_all_schemas(state);
+    state.normalize_schemas_with_host(host);
 }
 
 // ─── Проверка мира ───
@@ -854,7 +821,7 @@ fn apply_gui_action_inner(
             }
         }
         GuiAction::ReloadSchemas => {
-            load_all_schemas(state);
+            load_all_schemas_with_host(host, state);
             let count = state.schemas.len();
             state.status_message = Some(format!("Reloaded {} schema(s) from schemas/", count));
         }
@@ -1477,15 +1444,10 @@ impl Hooks for SchematicHooks {
         _event: &mut mod_api::ClientSetupEvent,
     ) {
         let mut state = self.state.lock().unwrap();
-        load_all_schemas(&mut state);
+        load_all_schemas_with_host(host, &mut state);
         state.restore_persistent_state();
         ensure_materials_cache(&mut state);
 
-        // Резолвим pipeline handle.
-        let pipeline_id = mod_api::Identifier::parse("rustematica:ghost").unwrap();
-        let handle = host.render_assets().render_pipeline(&pipeline_id).ok();
-        *self.pipeline_handle.write().unwrap() = handle;
-        *self.textured_pipelines.lock().unwrap() = resolve_textured_pipelines(host);
         drop(state);
         let _ = host;
     }
@@ -1503,7 +1465,7 @@ impl Hooks for SchematicHooks {
             .unwrap_or_else(|| "minecraft:overworld".to_string());
         let mut state = self.state.lock().unwrap();
         state.enter_world(0, &dimension);
-        load_all_schemas(&mut state);
+        load_all_schemas_with_host(host, &mut state);
         let restored = state.restore_persistent_state();
         state.ui_scroll = [0; TAB_COUNT];
         state.verify_tick_counter = 0;
@@ -1580,7 +1542,6 @@ impl Hooks for SchematicHooks {
     ) {
         let mut state = self.state.lock().unwrap();
         state.exit_world();
-        *self.pipeline_handle.write().unwrap() = None;
         drop(state);
         let _ = host;
     }
@@ -1591,11 +1552,6 @@ impl Hooks for SchematicHooks {
         host: &mut dyn mod_api::ClientHost,
         _event: &mut mod_api::ClientResourcesReloadedEvent,
     ) {
-        let pipeline_id = mod_api::Identifier::parse("rustematica:ghost").unwrap();
-        let handle = host.render_assets().render_pipeline(&pipeline_id).ok();
-        *self.pipeline_handle.write().unwrap() = handle;
-        *self.textured_pipelines.lock().unwrap() = resolve_textured_pipelines(host);
-
         let mut renderer = self.ghost_renderer.lock().unwrap();
         renderer.refresh_on_reload();
         drop(renderer);
@@ -1694,36 +1650,27 @@ impl Hooks for SchematicHooks {
 
     /// Регистрация standalone-моделей всех ванильных блоков (для нормальной отрисовки)
     /// и эвристических моделей блоков из модовых пространств имён.
+    /// Ask the host to bake candidate standalone models for every registered
+    /// block, plus any extra block ids found in loaded schematics. The model
+    /// names are derived from naming rules; blockstate files and geometry are
+    /// read from the player's own resources at runtime.
     fn standalone_models(
         &self,
-        _context: &mod_api::RegistrationContext,
+        context: &mod_api::RegistrationContext,
         event: &mut mod_api::StandaloneModelsEvent<'_>,
     ) {
-        for model in render::all_registered_vanilla_models() {
-            event.models.push(model.to_string());
+        let mut models = std::collections::BTreeSet::new();
+        if let Ok(blocks) = context.registry("minecraft:block") {
+            for block_id in blocks.iter() {
+                models.extend(render::candidate_models_for_block(block_id));
+            }
         }
-        let mut state = self.state.lock().unwrap();
-        load_all_schemas(&mut state);
-        for model in extra_standalone_models(&state) {
-            event.models.push(model);
+        {
+            let mut state = self.state.lock().unwrap();
+            load_all_schemas(&mut state);
+            models.extend(schema_candidate_models(&state));
         }
-    }
-
-    /// Захват запечённых квадов моделей (UV, спрайты, повороты) для
-    /// текстурированного рендера призрачных блоков с прозрачностью.
-    fn modify_baking_result(
-        &self,
-        _context: &mod_api::RegistrationContext,
-        event: &mut mod_api::ModifyBakingResultEvent<'_, '_>,
-    ) {
-        let extra = {
-            let state = self.state.lock().unwrap();
-            extra_standalone_models(&state)
-        };
-        let cache = render::capture_baking_result(event, &extra);
-        if let Ok(mut guard) = self.baked_quads.lock() {
-            *guard = cache;
-        }
+        event.models.extend(models);
     }
 
     /// После запекания ресурсов сбрасываем кэш моделей, чтобы взять новые handle.
@@ -1734,25 +1681,6 @@ impl Hooks for SchematicHooks {
     ) {
         if let Ok(mut renderer) = self.ghost_renderer.lock() {
             renderer.refresh_on_reload();
-        }
-    }
-
-    /// Регистрация render pipelines (вызывается один раз при загрузке).
-    fn register_render_pipelines(
-        &self,
-        _context: &mod_api::RegistrationContext,
-        event: &mut mod_api::RegisterRenderPipelinesEvent,
-    ) {
-        event.pipelines.push(render::create_ghost_pipeline());
-        let mut sprites: std::collections::BTreeSet<String> =
-            render::translucent_sprites().into_iter().map(str::to_string).collect();
-        if let Ok(state) = self.state.lock() {
-            sprites.extend(schema_render_sprites(&state));
-        }
-        for sprite in sprites {
-            if let Some(pipeline) = render::create_textured_pipeline(&sprite) {
-                event.pipelines.push(pipeline);
-            }
         }
     }
 
@@ -1860,215 +1788,10 @@ impl Hooks for SchematicHooks {
             }
         }
 
-        let mut pipeline_map = self
-            .textured_pipelines
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default();
-        let mut pipeline_map_changed = false;
         let usage = event.draw.usage();
-        let quad_capacity_left = usage.quad_capacity.saturating_sub(usage.quads) as usize;
-        let mut pipeline_quads_used = 0usize;
-
-        let mut draw_quads: Vec<(mod_api::RenderPipelineRef, mod_api::PipelineQuad, f64)> =
-            Vec::new();
-        let mut fallback_blocks: Vec<render::GhostBlockData> = Vec::new();
-        let mut leftover_blocks: Vec<render::GhostBlockData> = Vec::new();
-
-        let ghost_flat_pipe = *self.pipeline_handle.read().unwrap();
-        {
-            let mut renderer = self.ghost_renderer.lock().unwrap();
-            let baked = self.baked_quads.lock().unwrap();
-
-            // Первый проход: разбираем части моделей и считаем полные грани
-            // каждого блока, чтобы скрывать общие грани соседних блоков
-            // (включая плиты/лестницы, а не только полные кубы).
-            struct PreparedBlock {
-                block: render::GhostBlockData,
-                block_id: String,
-                parts: Vec<render::ModelPart>,
-                face_mask: u8,
-            }
-            let mut prepared: Vec<PreparedBlock> = Vec::with_capacity(blocks.len());
-            for block in blocks {
-                let block_id = block
-                    .state_string
-                    .split('[')
-                    .next()
-                    .unwrap_or(&block.state_string)
-                    .to_string();
-                let parts = if block_id == "minecraft:air" {
-                    Vec::new()
-                } else {
-                    renderer
-                        .block_models
-                        .resolve_parts(host, &block.state_string)
-                };
-                let face_mask = if block_id == "minecraft:air" || parts.is_empty() {
-                    0
-                } else {
-                    render::world_face_mask(&baked, &parts)
-                };
-                prepared.push(PreparedBlock {
-                    block,
-                    block_id,
-                    parts,
-                    face_mask,
-                });
-            }
-            let mut occupied: HashMap<(i32, i32, i32), u8> = HashMap::new();
-            for item in &prepared {
-                if item.face_mask != 0 {
-                    occupied.insert(
-                        (
-                            item.block.world_x,
-                            item.block.world_y,
-                            item.block.world_z,
-                        ),
-                        item.face_mask,
-                    );
-                }
-            }
-
-            for item in prepared {
-                if item.block_id == "minecraft:air" {
-                    fallback_blocks.push(item.block);
-                    continue;
-                }
-                if item.parts.is_empty() {
-                    fallback_blocks.push(item.block);
-                    continue;
-                }
-                let Some(block_quads) = render::build_block_quads(
-                    &item.block,
-                    &item.block_id,
-                    &item.parts,
-                    &baked,
-                    &occupied,
-                ) else {
-                    leftover_blocks.push(item.block);
-                    continue;
-                };
-                if block_quads.is_empty() {
-                    fallback_blocks.push(item.block);
-                    continue;
-                }
-                let mut grouped: Vec<(mod_api::RenderPipelineRef, mod_api::PipelineQuad)> =
-                    Vec::with_capacity(block_quads.len());
-                let mut missing_pipe = false;
-                for bq in block_quads {
-                    let sprite_key = bq.sprite.as_ref();
-                    let handle = if sprite_key == render::STATUS_FLAT_SPRITE {
-                        ghost_flat_pipe
-                    } else {
-                        let mut handle = pipeline_map.get(sprite_key).copied();
-                        if handle.is_none() {
-                            if let Some(id) = render::textured_pipeline_id(sprite_key) {
-                                if let Ok(resolved) = host.render_assets().render_pipeline(&id) {
-                                    pipeline_map.insert(sprite_key.to_string(), resolved);
-                                    pipeline_map_changed = true;
-                                    handle = Some(resolved);
-                                }
-                            }
-                        }
-                        handle
-                    };
-                    match handle {
-                        Some(pipe) => grouped.push((pipe, bq.quad)),
-                        None => {
-                            missing_pipe = true;
-                            break;
-                        }
-                    }
-                }
-                if missing_pipe {
-                    leftover_blocks.push(item.block);
-                    continue;
-                }
-                if pipeline_quads_used + grouped.len() > quad_capacity_left {
-                    leftover_blocks.push(item.block);
-                    continue;
-                }
-                pipeline_quads_used += grouped.len();
-                for (pipe, quad) in grouped {
-                    // Глубина центра квада: сортируем дальние сначала (back-to-front).
-                    let mut cx = 0.0f64;
-                    let mut cy = 0.0f64;
-                    let mut cz = 0.0f64;
-                    for c in &quad.corners {
-                        cx += c[0];
-                        cy += c[1];
-                        cz += c[2];
-                    }
-                    cx = cx / 4.0 - camera[0];
-                    cy = cy / 4.0 - camera[1];
-                    cz = cz / 4.0 - camera[2];
-                    let depth2 = cx * cx + cy * cy + cz * cz;
-                    draw_quads.push((pipe, quad, depth2));
-                }
-            }
-        }
-        if pipeline_map_changed {
-            if let Ok(mut guard) = self.textured_pipelines.lock() {
-                *guard = pipeline_map;
-            }
-        }
-
-        // Детерминированный back-to-front порядок: дальние квады первыми.
-        // Одинаковая глубина сохраняет стабильный порядок (sort_by стабилен),
-        // поэтому кадры не мерцают.
-        draw_quads.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-
-        if !draw_quads.is_empty() {
-            let usage = event.draw.usage();
-            let mut remaining_quads = usage.quad_capacity.saturating_sub(usage.quads) as usize;
-            let mut runs: Vec<(mod_api::RenderPipelineRef, Vec<mod_api::PipelineQuad>)> =
-                Vec::new();
-            for (pipe, quad, _) in draw_quads {
-                if remaining_quads == 0 {
-                    break;
-                }
-                match runs.last_mut() {
-                    Some((last_pipe, list)) if *last_pipe == pipe && list.len() < 1024 => {
-                        list.push(quad);
-                    }
-                    _ => runs.push((pipe, vec![quad])),
-                }
-                remaining_quads -= 1;
-            }
-            for (pipe, quads) in runs {
-                let _ = event.draw.pipeline_quads(pipe, &quads);
-            }
-        }
-
-        // ????-???????? ??? ????????, ??????? ??? ????????? ? ??????.
-        if !fallback_blocks.is_empty() {
-            let usage = event.draw.usage();
-            let quad_budget = (usage.quad_capacity.saturating_sub(usage.quads) as usize) / 6;
-            let mut quads: Vec<mod_api::WorldQuad> = Vec::with_capacity(fallback_blocks.len() * 6);
-            for block in fallback_blocks.iter().take(quad_budget) {
-                quads.extend(render::build_cube_quads(
-                    block.world_x,
-                    block.world_y,
-                    block.world_z,
-                    fallback_block_color(block),
-                ));
-            }
-            if !quads.is_empty() {
-                let _ = event.draw.quads(&quads);
-            }
-        }
-
-        if leftover_blocks.is_empty() {
-            return;
-        }
-
-        // Fallback для блоков, чьи модели/спрайты не попали в текстурированный путь:
-        // рисуем ModelInstance (текстуры), а при отказе — цветной куб.
-        let usage = event.draw.usage();
-        let quad_budget = (usage.quad_capacity.saturating_sub(usage.quads) as usize) / 6;
         let mut instance_budget =
             usage.instances_capacity.saturating_sub(usage.instances_used) as usize;
+        let mut fallback_blocks: Vec<render::GhostBlockData> = Vec::new();
         let mut groups: BTreeMap<
             String,
             (
@@ -2077,15 +1800,29 @@ impl Hooks for SchematicHooks {
                 Vec<render::GhostBlockData>,
             ),
         > = BTreeMap::new();
-        let mut more_fallback: Vec<render::GhostBlockData> = Vec::new();
+
         {
             let mut renderer = self.ghost_renderer.lock().unwrap();
-            for block in leftover_blocks {
+            for block in blocks {
+                let block_id = block
+                    .state_string
+                    .split('[')
+                    .next()
+                    .unwrap_or(&block.state_string)
+                    .to_string();
+                let is_wrong = matches!(
+                    block.status,
+                    Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+                );
+                if block_id == "minecraft:air" || is_wrong {
+                    fallback_blocks.push(block);
+                    continue;
+                }
                 let parts = renderer
                     .block_models
                     .resolve_parts(host, &block.state_string);
                 if parts.is_empty() || parts.len() > instance_budget {
-                    more_fallback.push(block);
+                    fallback_blocks.push(block);
                     continue;
                 }
                 let mut resolved = Vec::with_capacity(parts.len());
@@ -2099,16 +1836,27 @@ impl Hooks for SchematicHooks {
                     }
                 }
                 if !all_ok {
-                    more_fallback.push(block);
+                    fallback_blocks.push(block);
                     continue;
                 }
-                let alpha = ((block.color >> 24) & 0xFF) as u8;
+                let opacity = ((block.color >> 24) & 0xFF) as u8;
                 let tint_status = if block.status == Some(CellStatus::Match) || block.color_by_status {
                     block.status
                 } else {
                     None
                 };
-                let tint = ghost_model_tint(tint_status, alpha);
+                let color = ghost_model_tint(tint_status, opacity);
+                let tint = host
+                    .block_state_id(&block.state_string)
+                    .and_then(|state| {
+                        host.block_tint_color(
+                            state,
+                            0,
+                            [block.world_x, block.world_y, block.world_z],
+                        )
+                    })
+                    .map(|rgb| 0xFF00_0000 | (rgb & 0x00FF_FFFF))
+                    .unwrap_or_else(|| render::tint_index_color(&block_id, 0));
                 instance_budget -= resolved.len();
                 for (model_id, model_ref, transform) in resolved {
                     let instance = mod_api::ModelInstance::new(
@@ -2117,7 +1865,8 @@ impl Hooks for SchematicHooks {
                         tint,
                         mod_api::LightCoords::FULL_BRIGHT,
                         mod_api::Overlay::NONE,
-                    );
+                    )
+                    .with_color(color);
                     let entry = groups
                         .entry(model_id)
                         .or_insert_with(|| (model_ref, Vec::new(), Vec::new()));
@@ -2126,6 +1875,7 @@ impl Hooks for SchematicHooks {
                 }
             }
         }
+
         let mut stale_models = Vec::new();
         for (model_id, (model_ref, instances, sources)) in groups {
             let mut failed = false;
@@ -2139,7 +1889,7 @@ impl Hooks for SchematicHooks {
                 }
             }
             if failed {
-                more_fallback.extend(sources);
+                fallback_blocks.extend(sources);
             }
         }
         if !stale_models.is_empty() {
@@ -2149,11 +1899,12 @@ impl Hooks for SchematicHooks {
                 }
             }
         }
-        if !more_fallback.is_empty() {
+
+        if !fallback_blocks.is_empty() {
             let usage = event.draw.usage();
             let cube_budget = (usage.quad_capacity.saturating_sub(usage.quads) as usize) / 6;
-            let mut quads: Vec<mod_api::WorldQuad> = Vec::with_capacity(more_fallback.len() * 6);
-            for block in more_fallback.iter().take(cube_budget) {
+            let mut quads: Vec<mod_api::WorldQuad> = Vec::with_capacity(fallback_blocks.len() * 6);
+            for block in fallback_blocks.iter().take(cube_budget) {
                 quads.extend(render::build_cube_quads(
                     block.world_x,
                     block.world_y,
@@ -2379,7 +2130,7 @@ mod tests {
         let pl = sample_placement(); // stone at local (0,0,0), (1,0,0); air at (0,0,1)
         let id = pl.id;
         state.current_placement = Some(id);
-        state.placements.push(RwLock::new(pl));
+        state.placements.push(std::sync::RwLock::new(pl));
         let found = schematic_block_at(&state, 0, 64, 0, Some(64)).unwrap();
         assert_eq!(found.0, "minecraft:stone");
         // (1,64,0) — воздух в схеме, не находится.

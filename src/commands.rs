@@ -404,7 +404,7 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
         "list" | "placements" => reply_placement_list(host, state, "Placements"),
         "schemas" => reply_schemas(host, state),
         "reload" => {
-            crate::load_all_schemas(state);
+            crate::load_all_schemas_with_host(host, state);
             let count = state.schemas.len();
             say(host, state, format!("Reloaded {} schema(s) from schemas/", count));
         }
@@ -1242,7 +1242,7 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
                             if let Some(key) = state.find_schema_key(base) {
                                 state.schemas.remove(&key);
                             }
-                            crate::load_all_schemas(state);
+                            crate::load_all_schemas_with_host(host, state);
                             if let Some(key) = state.find_schema_key(base) {
                                 state.select_schema(&key);
                             }
