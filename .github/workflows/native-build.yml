@@ -1,0 +1,86 @@
+name: Native build
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: "Source commit to build (empty = the commit that triggered the run)"
+        required: false
+        default: "61276a352e4573a21cf3bcb4f68062c422e6929c"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/native-build.yml"
+      - "horizon-mod.toml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+
+permissions:
+  contents: read
+
+jobs:
+  native-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.source_commit || github.sha }}
+
+      - name: Install Rust 1.99.1
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          rustc --version
+          cargo --version
+
+      - name: Show source commit and pinned SDK revisions
+        run: |
+          set -euo pipefail
+          echo "SOURCE_COMMIT=$(git rev-parse HEAD)"
+          echo "--- horizon-mod.toml ---"
+          cat horizon-mod.toml
+          echo "--- pinned [native] revisions ---"
+          python3 - <<'PY'
+          import tomllib
+          with open("horizon-mod.toml", "rb") as f:
+              manifest = tomllib.load(f)
+          print(manifest["native"])
+          PY
+
+      - name: Install cargo-horizon-mod
+        run: cargo install --locked --git https://github.com/horizon-rust/horizon cargo-horizon-mod
+
+      - name: Native build against pinned SDK
+        run: |
+          set -euo pipefail
+          cargo horizon-mod build
+          echo "--- fetched SDK ---"
+          cat .horizon/sdk/build
+          python3 - <<'PY'
+          import json, tomllib
+          with open("horizon-mod.toml", "rb") as f:
+              manifest = tomllib.load(f)
+          pins = manifest["native"]
+          with open(".horizon/sdk/sdk.json", encoding="utf-8") as f:
+              sdk = json.load(f)
+          print("manifest pins:", pins)
+          print("sdk build:", sdk["build"])
+          print("sdk toolchain:", sdk["toolchain"])
+          assert sdk["build"]["commit"] == pins["horizon"], (sdk["build"]["commit"], pins["horizon"])
+          print("SDK commit matches manifest horizon pin")
+          PY
+
+      - name: Check built package
+        run: cargo horizon-mod check target/horizon-mod/rustematica.hmod
+
+      - name: Upload built .hmod
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustematica-native-build-${{ github.run_id }}
+          path: target/horizon-mod/rustematica.hmod
+          if-no-files-found: error
