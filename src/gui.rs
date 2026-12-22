@@ -1074,7 +1074,7 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
     lb.text(
         cx + 8.0,
         cy + 143.0,
-        "Defaults: O R M Q/Z F C G/H Tab | Shift+R = rotate CCW",
+        "Defaults: O N R M ]/[ K C G/H | Shift+R = rotate CCW",
         COL_MUTED,
     );
     lb.text(

@@ -9,8 +9,11 @@ First public release.
 ### Added
 - Native Rust mod for Horizon 0.2.0 / Minecraft Java Edition 26.3.
 - Litematica `.litematic` and Sponge `.schem` v2/v3 loading with Minecraft 1.20-26.3 block-state normalization.
+- Explicitly supported schematic versions (all Java Edition releases 1.20 through 26.3): 1.20, 1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, 1.21.1, 1.21.2, 1.21.3, 1.21.4, 1.21.5, 1.21.6, 1.21.7, 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.1.1, 26.1.2, 26.2, 26.3.
 - Textured ghost rendering of block models (stairs, slabs, doors, fences, walls, glass, panes, etc.) from the player's own block models, sprites and blockstate resources at runtime, drawn through `RenderAssets` model handles and `ModelInstance` batches.
 - Working placement opacity and status colour on every face via `ModelInstance::color` (including translucent terrain-model rendering), depth-tested ghost geometry and far-to-near ordering by the engine.
+- Rendering optimization: `BlockModelResolver` caches a complete resolved render record per block-state string (block id, host block-state handle, model handles and precomputed part transforms), so repeated frames skip blockstate parsing, model lookups, part-list cloning and transform setup; the cache clears on model bake/resource reload.
+- Non-conflicting default hotkeys: `O` screen, `N` next placement, `R` rotate, `M` mirror, `]`/`[` layer up/down, `K` Easy Place, `C` verify, `G`/`H` selection points, `V` move toggle. None use vanilla gameplay bindings (`Q`, `F`, `E`, `Tab`, movement/hotbar keys).
 - Automatic world verification: solid green highlight for installed blocks, translucent outlined ghosts for missing blocks, bright-red full-cube silhouettes for wrongly installed blocks (`WrongBlock` / `WrongState`).
 - Six-tab GUI (Schemas, Places, Layers, Verify, Mats, Settings), scrollable lists, persistent settings.
 - Placement transforms: rotate, mirror, move, layers, opacity, render styles, comparison modes.

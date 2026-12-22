@@ -1804,38 +1804,25 @@ impl Hooks for SchematicHooks {
         {
             let mut renderer = self.ghost_renderer.lock().unwrap();
             for block in blocks {
-                let block_id = block
-                    .state_string
-                    .split('[')
-                    .next()
-                    .unwrap_or(&block.state_string)
-                    .to_string();
                 let is_wrong = matches!(
                     block.status,
                     Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
                 );
-                if block_id == "minecraft:air" || is_wrong {
+                if is_wrong
+                    || block.state_string == "minecraft:air"
+                    || block.state_string.starts_with("minecraft:air[")
+                {
                     fallback_blocks.push(block);
                     continue;
                 }
-                let parts = renderer
+                let Some(resolved) = renderer
                     .block_models
-                    .resolve_parts(host, &block.state_string);
-                if parts.is_empty() || parts.len() > instance_budget {
+                    .resolve_render_state(host, &block.state_string)
+                else {
                     fallback_blocks.push(block);
                     continue;
-                }
-                let mut resolved = Vec::with_capacity(parts.len());
-                let mut all_ok = true;
-                for part in &parts {
-                    if let Some(model_ref) = renderer.block_models.resolve_model(host, &part.model) {
-                        resolved.push((part.model.clone(), model_ref, render::model_transform(part)));
-                    } else {
-                        all_ok = false;
-                        break;
-                    }
-                }
-                if !all_ok {
+                };
+                if resolved.parts.is_empty() || resolved.parts.len() > instance_budget {
                     fallback_blocks.push(block);
                     continue;
                 }
@@ -1846,8 +1833,8 @@ impl Hooks for SchematicHooks {
                     None
                 };
                 let color = ghost_model_tint(tint_status, opacity);
-                let tint = host
-                    .block_state_id(&block.state_string)
+                let tint = resolved
+                    .block_state
                     .and_then(|state| {
                         host.block_tint_color(
                             state,
@@ -1856,22 +1843,26 @@ impl Hooks for SchematicHooks {
                         )
                     })
                     .map(|rgb| 0xFF00_0000 | (rgb & 0x00FF_FFFF))
-                    .unwrap_or_else(|| render::tint_index_color(&block_id, 0));
-                instance_budget -= resolved.len();
-                for (model_id, model_ref, transform) in resolved {
+                    .unwrap_or_else(|| render::tint_index_color(&resolved.block_id, 0));
+                instance_budget -= resolved.parts.len();
+                for part in &resolved.parts {
                     let instance = mod_api::ModelInstance::new(
                         [block.world_x as f64, block.world_y as f64, block.world_z as f64],
-                        transform,
+                        part.transform,
                         tint,
                         mod_api::LightCoords::FULL_BRIGHT,
                         mod_api::Overlay::NONE,
                     )
                     .with_color(color);
-                    let entry = groups
-                        .entry(model_id)
-                        .or_insert_with(|| (model_ref, Vec::new(), Vec::new()));
-                    entry.1.push(instance);
-                    entry.2.push(block.clone());
+                    if let Some(entry) = groups.get_mut(&part.model) {
+                        entry.1.push(instance);
+                        entry.2.push(block.clone());
+                    } else {
+                        groups.insert(
+                            part.model.clone(),
+                            (part.model_ref, vec![instance], vec![block.clone()]),
+                        );
+                    }
                 }
             }
         }

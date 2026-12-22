@@ -26,7 +26,7 @@ pub const HOTKEYS: &[HotkeySpec] = &[
     },
     HotkeySpec {
         id: "next_placement",
-        default_key: "key.keyboard.tab",
+        default_key: "key.keyboard.n",
         label: "rustematica.key.next_placement",
         modifiers: 0,
     },
@@ -44,19 +44,19 @@ pub const HOTKEYS: &[HotkeySpec] = &[
     },
     HotkeySpec {
         id: "layer_up",
-        default_key: "key.keyboard.q",
+        default_key: "key.keyboard.right.bracket",
         label: "rustematica.key.layer_up",
         modifiers: 0,
     },
     HotkeySpec {
         id: "layer_down",
-        default_key: "key.keyboard.z",
+        default_key: "key.keyboard.left.bracket",
         label: "rustematica.key.layer_down",
         modifiers: 0,
     },
     HotkeySpec {
         id: "easy_place",
-        default_key: "key.keyboard.f",
+        default_key: "key.keyboard.k",
         label: "rustematica.key.easy_place",
         modifiers: 0,
     },
@@ -154,5 +154,51 @@ mod tests {
         }
         assert_eq!(spec("move_x_neg").map(|s| s.modifiers), Some(4));
         assert_eq!(spec("move_y_pos").map(|s| s.default_key), Some("key.keyboard.page.up"));
+    }
+
+    #[test]
+    fn default_layout_avoids_vanilla_gameplay_keys() {
+        const VANILLA_DEFAULTS: &[&str] = &[
+            "key.keyboard.w",
+            "key.keyboard.a",
+            "key.keyboard.s",
+            "key.keyboard.d",
+            "key.keyboard.space",
+            "key.keyboard.left.shift",
+            "key.keyboard.left.control",
+            "key.keyboard.e",
+            "key.keyboard.q",
+            "key.keyboard.f",
+            "key.keyboard.t",
+            "key.keyboard.slash",
+            "key.keyboard.enter",
+            "key.keyboard.tab",
+            "key.keyboard.escape",
+            "key.keyboard.f1",
+            "key.keyboard.f2",
+            "key.keyboard.f3",
+            "key.keyboard.f5",
+            "key.keyboard.1",
+            "key.keyboard.2",
+            "key.keyboard.3",
+            "key.keyboard.4",
+            "key.keyboard.5",
+            "key.keyboard.6",
+            "key.keyboard.7",
+            "key.keyboard.8",
+            "key.keyboard.9",
+        ];
+        for item in HOTKEYS.iter().filter(|item| item.modifiers == 0) {
+            assert!(
+                !VANILLA_DEFAULTS.contains(&item.default_key),
+                "{} uses vanilla default {}",
+                item.id,
+                item.default_key
+            );
+        }
+        assert_eq!(spec("layer_up").map(|s| s.default_key), Some("key.keyboard.right.bracket"));
+        assert_eq!(spec("layer_down").map(|s| s.default_key), Some("key.keyboard.left.bracket"));
+        assert_eq!(spec("easy_place").map(|s| s.default_key), Some("key.keyboard.k"));
+        assert_eq!(spec("next_placement").map(|s| s.default_key), Some("key.keyboard.n"));
     }
 }

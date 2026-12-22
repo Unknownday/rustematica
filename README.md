@@ -12,7 +12,7 @@ Rustematica is a schematic viewer, verifier and building assistant for Horizon. 
 
 ### Features
 
-- **Minecraft 1.20–26.3 schematics**: renamed blocks and changed block-state properties are normalized automatically on load.
+- **Minecraft Java Edition 1.20–26.3 schematics**: all releases are supported: 1.20, 1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, 1.21.1, 1.21.2, 1.21.3, 1.21.4, 1.21.5, 1.21.6, 1.21.7, 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.1.1, 26.1.2, 26.2, 26.3. Renamed blocks and changed block-state properties are normalized automatically on load.
 - **Real block models with working transparency**: stairs, slabs, doors, fences, walls, glass, panes and other blocks are rendered from the player's own blockstate files, baked models and sprites at runtime. Placement opacity and status colour are applied to every face, including translucent blocks.
 - **Stable translucent rendering**: the engine's terrain-model path depth-tests ghosts so they do not show through real blocks and sorts translucent copies far-to-near.
 - **Automatic world verification** (runs even with `Compare: off`):
@@ -72,11 +72,11 @@ All bindings can be changed in game: **Settings → Controls → Rustematica**.
 | Default key | Action |
 |-------------|--------|
 | `O` | Open/close schematic screen |
-| `Tab` | Next placement |
+| `N` | Next placement |
 | `R` | Rotate placement (`Shift+R` — counter-clockwise) |
 | `M` | Mirror placement |
-| `Q` / `Z` | Layer up/down (`E` is vanilla inventory) |
-| `F` | Easy Place |
+| `]` / `[` | Layer up/down |
+| `K` | Easy Place |
 | `C` | World verification |
 | `G` / `H` | Selection point 1/2 |
 | `V` | Start/stop moving placement |
@@ -135,7 +135,7 @@ MIT — see [LICENSE](LICENSE).
 
 ### Возможности
 
-- **Схемы Minecraft 1.20–26.3**: переименованные блоки и изменившиеся свойства block state нормализуются автоматически при загрузке.
+- **Схемы Minecraft Java Edition 1.20–26.3**: поддерживаются все релизы: 1.20, 1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, 1.21.1, 1.21.2, 1.21.3, 1.21.4, 1.21.5, 1.21.6, 1.21.7, 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.1.1, 26.1.2, 26.2, 26.3. Переименованные блоки и изменившиеся свойства block state нормализуются автоматически при загрузке.
 - **Настоящие модели блоков и рабочая прозрачность**: лестницы, плиты, двери, заборы, стены, стекло, панели и другие блоки рисуются из собственных blockstate-файлов, моделей и спрайтов игры во время работы. Прозрачность размещения и цвет статуса применяются ко всем граням, включая полупрозрачные блоки.
 - **Стабильный полупрозрачный рендер**: движок проверяет глубину для призраков (они не просвечивают сквозь реальные блоки) и сортирует полупрозрачные копии от дальних к ближним.
 - **Автоматическая проверка мира** (работает даже при `Compare: off`):
@@ -189,11 +189,11 @@ cargo test
 | Клавиша по умолчанию | Действие |
 |---------|----------|
 | `O` | Открыть/закрыть экран схем |
-| `Tab` | Следующее размещение |
+| `N` | Следующее размещение |
 | `R` | Повернуть размещение (`Shift+R` — против часовой) |
 | `M` | Отразить размещение |
-| `Q` / `Z` | Слой вверх/вниз (`E` — ванильный инвентарь) |
-| `F` | Easy Place |
+| `]` / `[` | Слой вверх/вниз |
+| `K` | Easy Place |
 | `C` | Проверка мира |
 | `G` / `H` | Точка выделения 1/2 |
 | `V` | Начать/остановить перемещение схемы |

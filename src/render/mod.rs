@@ -10,7 +10,7 @@ pub mod worker;
 pub use baked::{ghost_alpha, status_rgb, tint_index_color};
 pub use block_models::{
     candidate_models_for_block, heuristic_models_for_block, model_transform, BlockModelResolver,
-    ModelPart,
+    ModelPart, ResolvedPart, ResolvedRenderState,
 };
 pub use ghost::{
     box_lines, build_cube_quads, collect_placement_blocks, filter_by_layer, is_in_view,

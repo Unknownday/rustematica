@@ -44,13 +44,30 @@ enum BlockstateDef {
     Multipart(Vec<(Option<Cond>, ModelPart)>),
 }
 
-/// Caches blockstate definitions, resolved parts and resolved model handles.
-/// Cleared on every resource reload or model bake.
+/// A model part resolved to a baked handle and its precomputed transform.
+#[derive(Clone, Debug)]
+pub struct ResolvedPart {
+    pub model: String,
+    pub model_ref: ModelRef,
+    pub transform: [f32; 12],
+}
+
+/// Fully resolved render state for one block state string.
+#[derive(Clone, Debug)]
+pub struct ResolvedRenderState {
+    pub block_id: String,
+    pub block_state: Option<mod_api::BlockState>,
+    pub parts: Vec<ResolvedPart>,
+}
+
+/// Caches blockstate definitions, resolved parts, model handles and complete
+/// per-state render records. Cleared on every resource reload or model bake.
 #[derive(Default)]
 pub struct BlockModelResolver {
     defs: HashMap<String, Option<BlockstateDef>>,
     state_parts: HashMap<String, Vec<ModelPart>>,
     models: BTreeMap<String, Option<ModelRef>>,
+    render_states: HashMap<String, Option<ResolvedRenderState>>,
 }
 
 impl BlockModelResolver {
@@ -62,10 +79,12 @@ impl BlockModelResolver {
         self.defs.clear();
         self.state_parts.clear();
         self.models.clear();
+        self.render_states.clear();
     }
 
     pub fn forget_model(&mut self, model_id: &str) {
         self.models.remove(model_id);
+        self.render_states.clear();
     }
 
     /// Read the blockstate definition from the player's resources and resolve
@@ -124,6 +143,60 @@ impl BlockModelResolver {
             .and_then(|id| host.render_assets().model(&id).ok());
         self.models.insert(model_id.to_string(), result);
         result
+    }
+
+    /// Resolve and cache the complete render record for a block state string:
+    /// block id, host block-state handle, model handles and part transforms.
+    /// Repeated frames reuse this record without cloning part lists or
+    /// re-running model lookups, blockstate parsing or transform setup.
+    pub fn resolve_render_state(
+        &mut self,
+        host: &dyn ClientHost,
+        raw_state_string: &str,
+    ) -> Option<&ResolvedRenderState> {
+        if !self.render_states.contains_key(raw_state_string) {
+            let block_id = raw_state_string
+                .split('[')
+                .next()
+                .unwrap_or(raw_state_string)
+                .to_string();
+            let resolved = if block_id == "minecraft:air" {
+                None
+            } else {
+                let parts = self.resolve_parts(host, raw_state_string);
+                if parts.is_empty() {
+                    None
+                } else {
+                    let mut resolved_parts = Vec::with_capacity(parts.len());
+                    let mut all_ok = true;
+                    for part in &parts {
+                        if let Some(model_ref) = self.resolve_model(host, &part.model) {
+                            resolved_parts.push(ResolvedPart {
+                                model: part.model.clone(),
+                                model_ref,
+                                transform: model_transform(part),
+                            });
+                        } else {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                    if all_ok {
+                        Some(ResolvedRenderState {
+                            block_id,
+                            block_state: host.block_state_id(raw_state_string),
+                            parts: resolved_parts,
+                        })
+                    } else {
+                        None
+                    }
+                }
+            };
+            self.render_states.insert(raw_state_string.to_string(), resolved);
+        }
+        self.render_states
+            .get(raw_state_string)
+            .and_then(|cached| cached.as_ref())
     }
 }
 
@@ -950,6 +1023,28 @@ mod tests {
 
         let custom = candidate_models_for_block("mymod:my_stairs");
         assert!(custom.iter().any(|m| m == "mymod:block/my_stairs_inner"));
+    }
+
+    #[test]
+    fn render_state_cache_is_cleared_on_reload_and_model_refresh() {
+        let mut resolver = BlockModelResolver::new();
+        let cached = Some(ResolvedRenderState {
+            block_id: "minecraft:stone".into(),
+            block_state: None,
+            parts: Vec::new(),
+        });
+        resolver
+            .render_states
+            .insert("minecraft:stone".into(), cached.clone());
+        assert!(resolver.render_states.contains_key("minecraft:stone"));
+        resolver.clear();
+        assert!(resolver.render_states.is_empty());
+
+        resolver
+            .render_states
+            .insert("minecraft:stone".into(), cached);
+        resolver.forget_model("minecraft:block/stone");
+        assert!(resolver.render_states.is_empty());
     }
 
     #[test]
