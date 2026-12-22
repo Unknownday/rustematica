@@ -17,17 +17,17 @@ jobs:
         run: |
           python3 - <<'PY'
           import zipfile, sys
-          z = zipfile.ZipFile('dist/rustematica-1.0.0.hmod')
+          z = zipfile.ZipFile('dist/rustematica-1.0.1.hmod')
           names = set(z.namelist())
           for required in ['horizon-mod.toml', 'icon.png', 'src/lib.rs', 'assets/rustematica/lang/en_us.json', 'assets/rustematica/lang/ru_ru.json']:
               assert required in names, required
           manifest = z.read('horizon-mod.toml').decode('utf-8')
-          assert 'version = "1.0.0"' in manifest
+          assert 'version = "1.0.1"' in manifest
           print('release package OK:', len(names), 'entries')
           PY
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/rustematica-1.0.0.hmod
+            dist/rustematica-1.0.1.hmod
           generate_release_notes: true

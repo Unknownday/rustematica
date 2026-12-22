@@ -2,7 +2,7 @@
 
 <img src="icon.png" alt="Rustematica icon" width="128" align="right">
 
-**Version 1.0.0** · Native Rust mod for Horizon (Minecraft Java Edition 26.3)
+**Version 1.0.1** · Native Rust mod for Horizon (Minecraft Java Edition 26.3)
 
 **English** | **Русский**
 
@@ -31,7 +31,7 @@ Rustematica is a schematic viewer, verifier and building assistant for Horizon. 
 
 ### Installation
 
-1. Install `rustematica.hmod` (in `dist/rustematica-1.0.0.hmod`) into the launcher's `horizon-native-mods` folder.
+1. Install `rustematica.hmod` (in `dist/rustematica-1.0.1.hmod`) into the launcher's `horizon-native-mods` folder.
 2. Build and trust the native code with Horizon Launcher 0.2.0:
    ```sh
    horizon-launcher native-build --trust-native-code --version nightly-2026-12-20-c666da0 <path-to-this-folder>
@@ -56,7 +56,7 @@ Release package (manual deterministic zip used in this repository):
 horizon-mod.toml, icon.png, Cargo.toml, Cargo.lock, LICENSE, README.md, assets/**, src/**
 ```
 
-The built release artifact is `dist/rustematica-1.0.0.hmod`.
+The built release artifact is `dist/rustematica-1.0.1.hmod`.
 
 ### Removal
 
@@ -105,7 +105,7 @@ See [docs/user-guide.md](docs/user-guide.md) for the full guide.
 
 ```text
 rustematica/
-├── horizon-mod.toml          # mod manifest (id rustematica, version 1.0.0, Horizon pins)
+├── horizon-mod.toml          # mod manifest (id rustematica, version 1.0.1, Horizon pins)
 ├── Cargo.toml / Cargo.lock   # Rust package and pinned dependencies
 ├── icon.png                  # mod icon (512×512)
 ├── README.md                 # English + Russian documentation
@@ -154,7 +154,7 @@ MIT — see [LICENSE](LICENSE).
 
 ### Установка
 
-1. Установите `rustematica.hmod` (в `dist/rustematica-1.0.0.hmod`) в папку `horizon-native-mods`.
+1. Установите `rustematica.hmod` (в `dist/rustematica-1.0.1.hmod`) в папку `horizon-native-mods`.
 2. Соберите и доверьте native-код через Horizon Launcher 0.2.0:
    ```sh
    horizon-launcher native-build --trust-native-code --version nightly-2026-12-20-c666da0 <путь-к-папке>
@@ -173,7 +173,7 @@ MIT — see [LICENSE](LICENSE).
 cargo test
 ```
 
-Релизный пакет `.hmod`: `dist/rustematica-1.0.0.hmod` (состав: `horizon-mod.toml`, `icon.png`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `assets/**`, `src/**`).
+Релизный пакет `.hmod`: `dist/rustematica-1.0.1.hmod` (состав: `horizon-mod.toml`, `icon.png`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `assets/**`, `src/**`).
 
 ### Удаление
 
