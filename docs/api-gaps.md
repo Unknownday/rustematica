@@ -1,6 +1,6 @@
 # Horizon API gaps and design decisions
 
-This project targets Horizon content API `0.2` (game 26.3, commit `c666da0ce8ba97d5542e9d321d40f9df10455e29`). The notes below record SDK constraints that influenced the implementation; they are intentional design decisions, not missing features.
+This project targets Horizon content API `0.2` (game 26.4.1, commit `fe2aeab55844548807f4d4569ef6d4eae54906b1`). The notes below record SDK constraints that influenced the implementation; they are intentional design decisions, not missing features.
 
 ## Rendering
 

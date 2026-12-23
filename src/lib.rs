@@ -1,4 +1,4 @@
-//! Rustematica — native Rust мод схем построек для Horizon.
+//! Rustematica вЂ” native Rust РјРѕРґ СЃС…РµРј РїРѕСЃС‚СЂРѕРµРє РґР»СЏ Horizon.
 
 pub mod commands;
 pub mod config;
@@ -14,6 +14,7 @@ pub mod material_list;
 pub mod placement;
 pub mod persistence;
 pub mod render;
+pub mod schema_files;
 pub mod schematic;
 pub mod state;
 pub mod compare;
@@ -25,7 +26,7 @@ mod integration_tests;
 
 pub use config::Config;
 
-use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use mod_api::{self, Hooks};
@@ -33,7 +34,7 @@ use uuid::Uuid;
 
 use crate::compare::block_state::CellStatus;
 use crate::compare::report::ComparisonReport;
-use crate::compare::scan::{scan_placement_detailed, HostWorldProvider};
+use crate::compare::scan::{scan_placement_detailed, HostWorldProvider, ScanProgress};
 use crate::gui::{
     apply_scroll, ensure_materials_cache, hit_test_gui, render_gui, GuiAction, SCROLL_BUTTON_STEP,
     TAB_COUNT, WHEEL_STEP,
@@ -43,25 +44,52 @@ use crate::placement::placement::{ComparisonMode, LayerMode, Placement, Placemen
 use crate::schematic::transform::LocalBlockPos;
 use crate::state::{ComparisonCache, ModState};
 
-/// Основной хуки мода.
+/// РћСЃРЅРѕРІРЅРѕР№ С…СѓРєРё РјРѕРґР°.
 #[derive(Default)]
 pub struct SchematicHooks {
     /// Global mod state.
     state: Arc<Mutex<ModState>>,
     /// Ghost renderer state (runtime blockstate and model caches).
     ghost_renderer: Arc<Mutex<render::GhostRendererState>>,
+    /// Debounce state for the section-mesh scene of huge placements.
+    section_sync: Mutex<SectionSync>,
 }
 
-/// ID мода для хуков Horizon.
+#[derive(Default)]
+struct SectionSync {
+    last_key: Option<u64>,
+    pending_key: Option<u64>,
+    pending_since: Option<std::time::Instant>,
+}
+
+/// ID РјРѕРґР° РґР»СЏ С…СѓРєРѕРІ Horizon.
 const MOD_ID: &str = "rustematica";
 
-/// Радиус отображения призрачных блоков (в блоках).
+/// Р Р°РґРёСѓСЃ РѕС‚РѕР±СЂР°Р¶РµРЅРёСЏ РїСЂРёР·СЂР°С‡РЅС‹С… Р±Р»РѕРєРѕРІ (РІ Р±Р»РѕРєР°С…).
 const GHOST_VIEW_DISTANCE: f64 = 96.0;
-/// Интервал авто-проверки мира в тиках (около 2 секунд).
+/// РњР°РєСЃРёРјСѓРј ghost-Р±Р»РѕРєРѕРІ, СЃРѕР±РёСЂР°РµРјС‹С… Р·Р° РєР°РґСЂ (СЃРѕРІРїР°РґР°РµС‚ СЃ Р±СЋРґР¶РµС‚РѕРј
+/// model instances РІ Horizon Рё РѕРіСЂР°РЅРёС‡РёРІР°РµС‚ СЂР°Р±РѕС‚Сѓ СЂРµРЅРґРµСЂР° РЅР° РѕРіСЂРѕРјРЅС‹С… СЃС…РµРјР°С…).
+const MAX_GHOST_BLOCKS_PER_FRAME: usize = 1_024;
+/// Nearest visible ghost blocks drawn with their full textured block models.
+/// Farther blocks use the much cheaper flat-quad silhouette path so huge
+/// schematics stay close to the game's uncapped frame rate.
+const MAX_GHOST_DETAILED_BLOCKS_PER_FRAME: usize = 32;
+/// Up to this many visible blocks the whole ghost stays fully textured.
+const FULL_GHOST_DETAILS_UP_TO: usize = 512;
+/// Quads kept free for fallback cubes of detailed blocks after the LOD mesh.
+const FALLBACK_QUAD_RESERVE: usize = 64;
+/// РРЅС‚РµСЂРІР°Р» Р°РІС‚Рѕ-РїСЂРѕРІРµСЂРєРё РјРёСЂР° РІ С‚РёРєР°С… (РѕРєРѕР»Рѕ 2 СЃРµРєСѓРЅРґ).
 const AUTO_VERIFY_TICKS: i32 = 40;
-/// Интервал авто-обновления схем из папки `schemas/` в тиках (около 2 секунд).
+/// Р‘СЋРґР¶РµС‚ СЃС‹СЂС‹С… РєР»РµС‚РѕРє Р°РІС‚Рѕ-РїСЂРѕРІРµСЂРєРё Р·Р° РѕРґРёРЅ РєР»РёРµРЅС‚СЃРєРёР№ С‚РёРє.
+const AUTO_VERIFY_CELLS_PER_TICK: usize = 4096;
+/// Р”РѕРїРѕР»РЅРёС‚РµР»СЊРЅС‹Р№ Р»РёРјРёС‚ РІСЂРµРјРµРЅРё РЅР° Р°РІС‚Рѕ-РїСЂРѕРІРµСЂРєСѓ Р·Р° С‚РёРє (РјСЃ), С‡С‚РѕР±С‹
+/// РјРµРґР»РµРЅРЅС‹Рµ host-РІС‹Р·РѕРІС‹ РЅР° РѕРіСЂРѕРјРЅС‹С… СЃС…РµРјР°С… РЅРµ РІС‹Р·С‹РІР°Р»Рё С„СЂРёР·С‹.
+const AUTO_VERIFY_TICK_BUDGET_MS: u128 = 1;
+/// Р Р°Р·РјРµСЂ РѕРґРЅРѕРіРѕ РЅРµРґРµР»РёРјРѕРіРѕ РїРѕРґ-С€Р°РіР° Р°РІС‚Рѕ-РїСЂРѕРІРµСЂРєРё (РєР»РµС‚РѕРє).
+const AUTO_VERIFY_SUBSTEP_CELLS: usize = 256;
+/// РРЅС‚РµСЂРІР°Р» Р°РІС‚Рѕ-РѕР±РЅРѕРІР»РµРЅРёСЏ СЃС…РµРј РёР· РїР°РїРєРё `schemas/` РІ С‚РёРєР°С… (РѕРєРѕР»Рѕ 2 СЃРµРєСѓРЅРґ).
 const AUTO_SCHEMA_REFRESH_TICKS: i32 = 40;
-/// Шаг изменения прозрачности.
+/// РЁР°Рі РёР·РјРµРЅРµРЅРёСЏ РїСЂРѕР·СЂР°С‡РЅРѕСЃС‚Рё.
 const OPACITY_STEP: i32 = 15;
 
 fn short_uuid(id: &Uuid) -> String {
@@ -112,8 +140,8 @@ fn dye_rgb(name: &str) -> u32 {
     }
 }
 
-/// Приблизительный цвет для fallback-куба (полупрозрачные модели вроде стекла).
-fn approximate_block_rgb(block_id: &str) -> Option<u32> {
+/// РџСЂРёР±Р»РёР·РёС‚РµР»СЊРЅС‹Р№ С†РІРµС‚ РґР»СЏ fallback-РєСѓР±Р° (РїРѕР»СѓРїСЂРѕР·СЂР°С‡РЅС‹Рµ РјРѕРґРµР»Рё РІСЂРѕРґРµ СЃС‚РµРєР»Р°).
+pub(crate) fn approximate_block_rgb(block_id: &str) -> Option<u32> {
     if block_id == "minecraft:glass" {
         return Some(0xDCECF0);
     }
@@ -135,7 +163,7 @@ fn approximate_block_rgb(block_id: &str) -> Option<u32> {
     }
 }
 
-/// Цвет fallback-куба: статус сравнения, иначе цвет материала (стекло и т.п.).
+/// Р¦РІРµС‚ fallback-РєСѓР±Р°: СЃС‚Р°С‚СѓСЃ СЃСЂР°РІРЅРµРЅРёСЏ, РёРЅР°С‡Рµ С†РІРµС‚ РјР°С‚РµСЂРёР°Р»Р° (СЃС‚РµРєР»Рѕ Рё С‚.Рї.).
 fn fallback_block_color(block: &render::GhostBlockData) -> u32 {
     let raw_alpha = ((block.color >> 24) & 0xFF) as u8;
     let alpha = effective_ghost_alpha(block.status, raw_alpha);
@@ -143,9 +171,9 @@ fn fallback_block_color(block: &render::GhostBlockData) -> u32 {
         .state_string
         .split('[')
         .next()
-        .unwrap_or(&block.state_string);
+        .unwrap_or(block.state_string.as_ref());
     if block_id == "minecraft:air" {
-        // Маркер/лишний блок: цвет уже задан вызывающей стороной.
+        // РњР°СЂРєРµСЂ/Р»РёС€РЅРёР№ Р±Р»РѕРє: С†РІРµС‚ СѓР¶Рµ Р·Р°РґР°РЅ РІС‹Р·С‹РІР°СЋС‰РµР№ СЃС‚РѕСЂРѕРЅРѕР№.
         return block.color;
     }
     if let Some(status) = block.status {
@@ -172,13 +200,13 @@ fn fallback_block_color(block: &render::GhostBlockData) -> u32 {
     ((fallback_alpha as u32) << 24) | rgb
 }
 
-/// Итоговая прозрачность: установленные блоки (Match) сильно приглушаются,
-/// отсутствующие и неправильные остаются хорошо видимыми.
+/// РС‚РѕРіРѕРІР°СЏ РїСЂРѕР·СЂР°С‡РЅРѕСЃС‚СЊ: СѓСЃС‚Р°РЅРѕРІР»РµРЅРЅС‹Рµ Р±Р»РѕРєРё (Match) СЃРёР»СЊРЅРѕ РїСЂРёРіР»СѓС€Р°СЋС‚СЃСЏ,
+/// РѕС‚СЃСѓС‚СЃС‚РІСѓСЋС‰РёРµ Рё РЅРµРїСЂР°РІРёР»СЊРЅС‹Рµ РѕСЃС‚Р°СЋС‚СЃСЏ С…РѕСЂРѕС€Рѕ РІРёРґРёРјС‹РјРё.
 fn effective_ghost_alpha(status: Option<CellStatus>, alpha: u8) -> u8 {
     render::ghost_alpha(status, alpha)
 }
 
-/// Тонировка модели блока: натуральные цвета вне сравнения и подсветка статуса.
+/// РўРѕРЅРёСЂРѕРІРєР° РјРѕРґРµР»Рё Р±Р»РѕРєР°: РЅР°С‚СѓСЂР°Р»СЊРЅС‹Рµ С†РІРµС‚Р° РІРЅРµ СЃСЂР°РІРЅРµРЅРёСЏ Рё РїРѕРґСЃРІРµС‚РєР° СЃС‚Р°С‚СѓСЃР°.
 fn ghost_model_tint(status: Option<CellStatus>, alpha: u8) -> u32 {
     let alpha = effective_ghost_alpha(status, alpha);
     ((alpha as u32) << 24) | render::status_rgb(status)
@@ -199,7 +227,7 @@ fn player_world_y(host: &dyn mod_api::ClientHost) -> Option<i32> {
     player_position(host).map(|p| p[1].floor() as i32)
 }
 
-/// Записать краткий отчёт о схемах в `<storage>/debug.log` для диагностики.
+/// Р—Р°РїРёСЃР°С‚СЊ РєСЂР°С‚РєРёР№ РѕС‚С‡С‘С‚ Рѕ СЃС…РµРјР°С… РІ `<storage>/debug.log` РґР»СЏ РґРёР°РіРЅРѕСЃС‚РёРєРё.
 fn write_schema_debug_log(state: &ModState, summary: &crate::state::SchemaSyncSummary) {
     let mut log = String::new();
     log.push_str(&format!(
@@ -227,8 +255,8 @@ fn write_schema_debug_log(state: &ModState, summary: &crate::state::SchemaSyncSu
     let _ = std::fs::write(path, log);
 }
 
-/// Перечитать каталог схем и догрузить новые/изменённые `.litematic`/`.schem`
-/// в кэш (без принудительного перечитывания неизменённых файлов).
+/// РџРµСЂРµС‡РёС‚Р°С‚СЊ РєР°С‚Р°Р»РѕРі СЃС…РµРј Рё РґРѕРіСЂСѓР·РёС‚СЊ РЅРѕРІС‹Рµ/РёР·РјРµРЅС‘РЅРЅС‹Рµ `.litematic`/`.schem`
+/// РІ РєСЌС€ (Р±РµР· РїСЂРёРЅСѓРґРёС‚РµР»СЊРЅРѕРіРѕ РїРµСЂРµС‡РёС‚С‹РІР°РЅРёСЏ РЅРµРёР·РјРµРЅС‘РЅРЅС‹С… С„Р°Р№Р»РѕРІ).
 fn load_all_schemas(state: &mut ModState) -> crate::state::SchemaSyncSummary {
     let summary = state.sync_schemas_from_folder(None, false);
     if summary.changed() {
@@ -237,8 +265,8 @@ fn load_all_schemas(state: &mut ModState) -> crate::state::SchemaSyncSummary {
     summary
 }
 
-/// Полностью перечитать схемы из storage и нормализовать их palette states
-/// по block metadata запущенной игры.
+/// РџРѕР»РЅРѕСЃС‚СЊСЋ РїРµСЂРµС‡РёС‚Р°С‚СЊ СЃС…РµРјС‹ РёР· storage Рё РЅРѕСЂРјР°Р»РёР·РѕРІР°С‚СЊ РёС… palette states
+/// РїРѕ block metadata Р·Р°РїСѓС‰РµРЅРЅРѕР№ РёРіСЂС‹.
 fn load_all_schemas_with_host(
     host: &dyn mod_api::ClientHost,
     state: &mut ModState,
@@ -248,8 +276,50 @@ fn load_all_schemas_with_host(
     summary
 }
 
-/// Авто-обновление схем из папки: перечитывает только новые/изменённые файлы
-/// и выгружает исчезнувшие.
+/// Copy a schematic chosen in the file dialog into the schemas folder, load
+/// it immediately and select it for the next Add placement.
+fn finish_schema_import(host: &dyn mod_api::ClientHost, state: &mut ModState, source: &std::path::Path) {
+    use crate::schema_files::ImportOutcome;
+    let schemas_dir = state.storage.schemas_dir();
+    match crate::schema_files::import_schema_file(source, &schemas_dir) {
+        Ok(ImportOutcome::Imported { dest, file_name }) => {
+            let summary = load_all_schemas_with_host(host, state);
+            if let Some((_, why)) = summary.failed.iter().find(|(file, _)| file == &file_name) {
+                let _ = std::fs::remove_file(&dest);
+                state.status_message =
+                    Some(format!("Import failed: {file_name} could not be loaded: {why}"));
+                return;
+            }
+            let selected = state.select_schema(&file_name);
+            if selected {
+                let _ = state.save_persistent_state();
+                ensure_materials_cache(state);
+            }
+            state.status_message = Some(format!(
+                "Imported {file_name} into schemas{}. Press Add placement.",
+                if selected { " and selected it" } else { "" }
+            ));
+        }
+        Ok(ImportOutcome::AlreadyPresent { file_name }) => {
+            let _ = load_all_schemas_with_host(host, state);
+            let selected = state.select_schema(&file_name);
+            if selected {
+                let _ = state.save_persistent_state();
+                ensure_materials_cache(state);
+            }
+            state.status_message = Some(format!(
+                "{file_name} is already in the schemas folder{}",
+                if selected { " (selected)" } else { "" }
+            ));
+        }
+        Err(why) => {
+            state.status_message = Some(format!("Import failed: {why}"));
+        }
+    }
+}
+
+/// РђРІС‚Рѕ-РѕР±РЅРѕРІР»РµРЅРёРµ СЃС…РµРј РёР· РїР°РїРєРё: РїРµСЂРµС‡РёС‚С‹РІР°РµС‚ С‚РѕР»СЊРєРѕ РЅРѕРІС‹Рµ/РёР·РјРµРЅС‘РЅРЅС‹Рµ С„Р°Р№Р»С‹
+/// Рё РІС‹РіСЂСѓР¶Р°РµС‚ РёСЃС‡РµР·РЅСѓРІС€РёРµ.
 fn auto_refresh_schemas_with_host(
     host: &dyn mod_api::ClientHost,
     state: &mut ModState,
@@ -261,10 +331,12 @@ fn auto_refresh_schemas_with_host(
     summary
 }
 
-// ─── Проверка мира ───
+// в”Ђв”Ђв”Ђ РџСЂРѕРІРµСЂРєР° РјРёСЂР° в”Ђв”Ђв”Ђ
 
-/// Проверить размещение по текущему миру и сохранить результат в кэш.
+/// РџСЂРѕРІРµСЂРёС‚СЊ СЂР°Р·РјРµС‰РµРЅРёРµ РїРѕ С‚РµРєСѓС‰РµРјСѓ РјРёСЂСѓ Рё СЃРѕС…СЂР°РЅРёС‚СЊ СЂРµР·СѓР»СЊС‚Р°С‚ РІ РєСЌС€.
 fn verify_placement(host: &dyn mod_api::ClientHost, state: &mut ModState, id: Uuid) -> bool {
+    // Р СѓС‡РЅР°СЏ РїСЂРѕРІРµСЂРєР° Р·Р°РјРµРЅСЏРµС‚ РѕС‚Р»РѕР¶РµРЅРЅСѓСЋ Р°РІС‚Рѕ-РїСЂРѕРІРµСЂРєСѓ СЌС‚РѕРіРѕ СЂР°Р·РјРµС‰РµРЅРёСЏ.
+    state.cancel_auto_verify(Some(id));
     let Some(pl) = state.placement_clone(id) else {
         return false;
     };
@@ -284,15 +356,78 @@ fn verify_placement(host: &dyn mod_api::ClientHost, state: &mut ModState, id: Uu
     let py = player_world_y(host);
     let (chunks, cells) = scan_placement_detailed(&pl, &provider, py);
     let report = ComparisonReport::from_chunk_results(chunks);
+    let fingerprint = crate::compare::scan::cells_fingerprint(&cells);
     state.comparisons.insert(
         id,
         ComparisonCache {
             report,
             cells,
             dimension: dim,
+            fingerprint,
         },
     );
     true
+}
+
+/// РџСЂРѕРґРІРёРЅСѓС‚СЊ РїРѕС€Р°РіРѕРІСѓСЋ Р°РІС‚Рѕ-РїСЂРѕРІРµСЂРєСѓ РЅР° РѕРґРёРЅ С‚РёРє (РѕРіСЂР°РЅРёС‡РµРЅРЅС‹Р№ Р±СЋРґР¶РµС‚
+/// РєР»РµС‚РѕРє Рё РІСЂРµРјРµРЅРё). Р РµР·СѓР»СЊС‚Р°С‚ РїРѕРїР°РґР°РµС‚ РІ РєСЌС€ С‚РѕР»СЊРєРѕ РїРѕ Р·Р°РІРµСЂС€РµРЅРёРё СЃРєР°РЅР°.
+fn advance_auto_verify_tick(host: &dyn mod_api::ClientHost, state: &mut ModState) {
+    if state.auto_verify_progress.is_none() {
+        while let Some(id) = state.auto_verify_queue.pop() {
+            let Some(pl) = state.placement_clone(id) else {
+                continue;
+            };
+            if pl.dimension != state.dimension {
+                continue;
+            }
+            let dim = state.dimension.clone();
+            let Some(provider) = HostWorldProvider::new(host, &dim) else {
+                return;
+            };
+            let py = player_world_y(host);
+            state.auto_verify_progress = Some(ScanProgress::new(pl, &provider, py));
+            break;
+        }
+    }
+    let Some(mut progress) = state.auto_verify_progress.take() else {
+        return;
+    };
+    let dim = state.dimension.clone();
+    let Some(provider) = HostWorldProvider::new(host, &dim) else {
+        state.auto_verify_progress = Some(progress);
+        return;
+    };
+    let started = std::time::Instant::now();
+    let mut budget = AUTO_VERIFY_CELLS_PER_TICK;
+    let mut done = false;
+    while budget > 0 {
+        let step = budget.min(AUTO_VERIFY_SUBSTEP_CELLS);
+        done = progress.advance(&provider, step);
+        budget = budget.saturating_sub(step);
+        if done {
+            break;
+        }
+        if started.elapsed().as_millis() >= AUTO_VERIFY_TICK_BUDGET_MS {
+            break;
+        }
+    }
+    if done {
+        let id = progress.placement_id();
+        let (chunks, cells) = progress.into_result();
+        let report = ComparisonReport::from_chunk_results(chunks);
+        let fingerprint = crate::compare::scan::cells_fingerprint(&cells);
+        state.comparisons.insert(
+            id,
+            ComparisonCache {
+                report,
+                cells,
+                dimension: dim,
+                fingerprint,
+            },
+        );
+    } else {
+        state.auto_verify_progress = Some(progress);
+    }
 }
 
 fn report_summary(report: &ComparisonReport) -> String {
@@ -308,7 +443,7 @@ fn report_summary(report: &ComparisonReport) -> String {
     )
 }
 
-// ─── Слои и стили ───
+// в”Ђв”Ђв”Ђ РЎР»РѕРё Рё СЃС‚РёР»Рё в”Ђв”Ђв”Ђ
 
 fn placement_max_layer(pl: &Placement) -> i32 {
     pl.schematic
@@ -439,9 +574,9 @@ fn next_comparison_mode(mode: &ComparisonMode) -> ComparisonMode {
     }
 }
 
-// ─── Easy Place ───
+// в”Ђв”Ђв”Ђ Easy Place в”Ђв”Ђв”Ђ
 
-/// Блок, соседний с гранью, в которую попал луч взгляда.
+/// Р‘Р»РѕРє, СЃРѕСЃРµРґРЅРёР№ СЃ РіСЂР°РЅСЊСЋ, РІ РєРѕС‚РѕСЂСѓСЋ РїРѕРїР°Р» Р»СѓС‡ РІР·РіР»СЏРґР°.
 pub fn adjacent_target_from_hit(
     bx: i32,
     by: i32,
@@ -465,7 +600,7 @@ pub fn adjacent_target_from_hit(
     }
 }
 
-/// Кандидаты ID предмета в инвентаре для блока схемы.
+/// РљР°РЅРґРёРґР°С‚С‹ ID РїСЂРµРґРјРµС‚Р° РІ РёРЅРІРµРЅС‚Р°СЂРµ РґР»СЏ Р±Р»РѕРєР° СЃС…РµРјС‹.
 pub fn item_candidates(block_id: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut push = |id: String| {
@@ -544,7 +679,7 @@ fn placement_block_at(
     Some((entry.block_id.clone(), entry.state_string().to_string()))
 }
 
-/// Найти блок схемы в мировой позиции (сначала в текущем размещении, затем в остальных).
+/// РќР°Р№С‚Рё Р±Р»РѕРє СЃС…РµРјС‹ РІ РјРёСЂРѕРІРѕР№ РїРѕР·РёС†РёРё (СЃРЅР°С‡Р°Р»Р° РІ С‚РµРєСѓС‰РµРј СЂР°Р·РјРµС‰РµРЅРёРё, Р·Р°С‚РµРј РІ РѕСЃС‚Р°Р»СЊРЅС‹С…).
 fn schematic_block_at(
     state: &ModState,
     wx: i32,
@@ -578,18 +713,18 @@ fn schematic_block_at(
 }
 
 pub(crate) enum EasyPlacePrep {
-    /// Цели нет: обычное действие игрока не трогаем.
+    /// Р¦РµР»Рё РЅРµС‚: РѕР±С‹С‡РЅРѕРµ РґРµР№СЃС‚РІРёРµ РёРіСЂРѕРєР° РЅРµ С‚СЂРѕРіР°РµРј.
     NoTarget,
-    /// Слот выбран (если нужно), ванильный `key.use` поставит нужный блок.
+    /// РЎР»РѕС‚ РІС‹Р±СЂР°РЅ (РµСЃР»Рё РЅСѓР¶РЅРѕ), РІР°РЅРёР»СЊРЅС‹Р№ `key.use` РїРѕСЃС‚Р°РІРёС‚ РЅСѓР¶РЅС‹Р№ Р±Р»РѕРє.
     Ready,
-    /// Нужного предмета нет в хотбаре или слот недоступен: блокируем `key.use`,
-    /// но Easy Place не выключаем — он заработает сам, когда предмет появится.
+    /// РќСѓР¶РЅРѕРіРѕ РїСЂРµРґРјРµС‚Р° РЅРµС‚ РІ С…РѕС‚Р±Р°СЂРµ РёР»Рё СЃР»РѕС‚ РЅРµРґРѕСЃС‚СѓРїРµРЅ: Р±Р»РѕРєРёСЂСѓРµРј `key.use`,
+    /// РЅРѕ Easy Place РЅРµ РІС‹РєР»СЋС‡Р°РµРј вЂ” РѕРЅ Р·Р°СЂР°Р±РѕС‚Р°РµС‚ СЃР°Рј, РєРѕРіРґР° РїСЂРµРґРјРµС‚ РїРѕСЏРІРёС‚СЃСЏ.
     Blocked(String),
 }
 
-/// Найти слот хотбара с нужным предметом. На клиенте нет прямого чтения
-/// слотов хотбара, зато `select_hotbar_slot` + `local_held_stack` дают
-/// точный ответ; при отсутствии предмета возвращаем исходный слот.
+/// РќР°Р№С‚Рё СЃР»РѕС‚ С…РѕС‚Р±Р°СЂР° СЃ РЅСѓР¶РЅС‹Рј РїСЂРµРґРјРµС‚РѕРј. РќР° РєР»РёРµРЅС‚Рµ РЅРµС‚ РїСЂСЏРјРѕРіРѕ С‡С‚РµРЅРёСЏ
+/// СЃР»РѕС‚РѕРІ С…РѕС‚Р±Р°СЂР°, Р·Р°С‚Рѕ `select_hotbar_slot` + `local_held_stack` РґР°СЋС‚
+/// С‚РѕС‡РЅС‹Р№ РѕС‚РІРµС‚; РїСЂРё РѕС‚СЃСѓС‚СЃС‚РІРёРё РїСЂРµРґРјРµС‚Р° РІРѕР·РІСЂР°С‰Р°РµРј РёСЃС…РѕРґРЅС‹Р№ СЃР»РѕС‚.
 fn find_hotbar_slot_with_item(host: &mut dyn mod_api::ClientHost, block_id: &str) -> Option<u8> {
     let candidates = item_candidates(block_id);
     let original = host
@@ -623,10 +758,10 @@ fn stack_matches_candidates(
     candidates.iter().any(|c| *c == item_id)
 }
 
-/// Автовыбор из инвентаря: если предмета нет в хотбаре, ищем его в основном
-/// инвентаре (слоты 9..=35 меню игрока) и меняем местами с текущим слотом
-/// хотбара обычным menu-кликом (`Swap`). Возвращает true, если предмет теперь
-/// в выбранной руке.
+/// РђРІС‚РѕРІС‹Р±РѕСЂ РёР· РёРЅРІРµРЅС‚Р°СЂСЏ: РµСЃР»Рё РїСЂРµРґРјРµС‚Р° РЅРµС‚ РІ С…РѕС‚Р±Р°СЂРµ, РёС‰РµРј РµРіРѕ РІ РѕСЃРЅРѕРІРЅРѕРј
+/// РёРЅРІРµРЅС‚Р°СЂРµ (СЃР»РѕС‚С‹ 9..=35 РјРµРЅСЋ РёРіСЂРѕРєР°) Рё РјРµРЅСЏРµРј РјРµСЃС‚Р°РјРё СЃ С‚РµРєСѓС‰РёРј СЃР»РѕС‚РѕРј
+/// С…РѕС‚Р±Р°СЂР° РѕР±С‹С‡РЅС‹Рј menu-РєР»РёРєРѕРј (`Swap`). Р’РѕР·РІСЂР°С‰Р°РµС‚ true, РµСЃР»Рё РїСЂРµРґРјРµС‚ С‚РµРїРµСЂСЊ
+/// РІ РІС‹Р±СЂР°РЅРЅРѕР№ СЂСѓРєРµ.
 fn pull_item_from_inventory(host: &mut dyn mod_api::ClientHost, block_id: &str) -> bool {
     let candidates = item_candidates(block_id);
     let Some(player) = host.local_player() else {
@@ -669,8 +804,8 @@ fn pull_item_from_inventory(host: &mut dyn mod_api::ClientHost, block_id: &str) 
     if !submitted {
         return false;
     }
-    // Слот хотбара уже выбран; проверяем, что клиентская предсказанная рука
-    // содержит нужный предмет (сервер может поправить позже).
+    // РЎР»РѕС‚ С…РѕС‚Р±Р°СЂР° СѓР¶Рµ РІС‹Р±СЂР°РЅ; РїСЂРѕРІРµСЂСЏРµРј, С‡С‚Рѕ РєР»РёРµРЅС‚СЃРєР°СЏ РїСЂРµРґСЃРєР°Р·Р°РЅРЅР°СЏ СЂСѓРєР°
+    // СЃРѕРґРµСЂР¶РёС‚ РЅСѓР¶РЅС‹Р№ РїСЂРµРґРјРµС‚ (СЃРµСЂРІРµСЂ РјРѕР¶РµС‚ РїРѕРїСЂР°РІРёС‚СЊ РїРѕР·Р¶Рµ).
     host.local_held_stack(mod_api::Hand::Main)
         .map(|stack| stack_matches_candidates(host, &stack, &candidates))
         .unwrap_or(false)
@@ -684,9 +819,9 @@ fn easy_place_notice(host: &mut dyn mod_api::ClientHost, state: &mut ModState, m
     state.status_message = Some(message);
 }
 
-/// Подготовить Easy Place к обычному нажатию `key.use` игрока: найти блок схемы
-/// под прицелом, при необходимости выбрать нужный слот хотбара. Никаких
-/// собственных кликов мод не отправляет — установку делает ванильный `key.use`.
+/// РџРѕРґРіРѕС‚РѕРІРёС‚СЊ Easy Place Рє РѕР±С‹С‡РЅРѕРјСѓ РЅР°Р¶Р°С‚РёСЋ `key.use` РёРіСЂРѕРєР°: РЅР°Р№С‚Рё Р±Р»РѕРє СЃС…РµРјС‹
+/// РїРѕРґ РїСЂРёС†РµР»РѕРј, РїСЂРё РЅРµРѕР±С…РѕРґРёРјРѕСЃС‚Рё РІС‹Р±СЂР°С‚СЊ РЅСѓР¶РЅС‹Р№ СЃР»РѕС‚ С…РѕС‚Р±Р°СЂР°. РќРёРєР°РєРёС…
+/// СЃРѕР±СЃС‚РІРµРЅРЅС‹С… РєР»РёРєРѕРІ РјРѕРґ РЅРµ РѕС‚РїСЂР°РІР»СЏРµС‚ вЂ” СѓСЃС‚Р°РЅРѕРІРєСѓ РґРµР»Р°РµС‚ РІР°РЅРёР»СЊРЅС‹Р№ `key.use`.
 pub(crate) fn easy_place_prepare(
     host: &mut dyn mod_api::ClientHost,
     state: &mut ModState,
@@ -825,7 +960,7 @@ fn apply_gui_action_inner(
             match state.add_selected_placement(origin) {
                 Some(id) => {
                     state.current_placement = Some(id);
-                    state.comparisons.remove(&id);
+                    state.invalidate_comparison(id);
                     scroll_placement_into_view(state);
                     let _ = state.save_persistent_state();
                     state.status_message = Some(format!(
@@ -850,6 +985,26 @@ fn apply_gui_action_inner(
                 None => format!("Reloaded {} schema(s) from {dir}", count),
             });
         }
+        GuiAction::ImportSchema => {
+            let initial = crate::schema_files::dialog_initial_dir(&state.storage.schemas_dir());
+            if crate::schema_files::start_pick_dialog(initial) {
+                state.status_message =
+                    Some("Choose a .litematic or .schem file in the file dialog...".into());
+            } else {
+                state.status_message = Some("Import: file dialog is already open".into());
+            }
+        }
+        GuiAction::OpenSchemasFolder => {
+            let dir = state.storage.schemas_dir();
+            match crate::schema_files::open_folder(&dir) {
+                Ok(()) => {
+                    state.status_message = Some(format!("Opened schemas folder: {}", dir.display()));
+                }
+                Err(error) => {
+                    state.status_message = Some(format!("Open schemas folder failed: {error}"));
+                }
+            }
+        }
         GuiAction::SelectPlacement(id) => {
             state.current_placement = Some(id);
             state.state_dirty = true;
@@ -868,7 +1023,7 @@ fn apply_gui_action_inner(
         }
         GuiAction::RotateCcw => {
             if let Some(id) = with_current_placement(state, |p| p.rotate_ccw()) {
-                state.comparisons.remove(&id);
+                state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
                 let rot = state
                     .placement_clone(id)
@@ -881,7 +1036,7 @@ fn apply_gui_action_inner(
         }
         GuiAction::RotateCw => {
             if let Some(id) = with_current_placement(state, |p| p.rotate_cw()) {
-                state.comparisons.remove(&id);
+                state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
                 let rot = state
                     .placement_clone(id)
@@ -894,7 +1049,7 @@ fn apply_gui_action_inner(
         }
         GuiAction::Mirror => {
             if let Some(id) = with_current_placement(state, |p| p.toggle_mirror()) {
-                state.comparisons.remove(&id);
+                state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
                 let mirror = state
                     .placement_clone(id)
@@ -915,7 +1070,7 @@ fn apply_gui_action_inner(
                 placed = p.origin_for_world_min(origin);
                 p.origin = placed;
             }) {
-                state.comparisons.remove(&id);
+                state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
                 state.status_message = Some(format!(
                     "Moved {} to {}, {}, {}",
@@ -1031,7 +1186,7 @@ fn apply_gui_action_inner(
                 let max = placement_max_layer(p);
                 p.layer_mode = normalize_layer_mode(mode, max);
             }) {
-                state.comparisons.remove(&id);
+                state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
                 state.status_message = Some("Layer mode updated".into());
             } else {
@@ -1041,7 +1196,7 @@ fn apply_gui_action_inner(
         GuiAction::LayerDown | GuiAction::LayerUp => {
             let delta = if matches!(action, GuiAction::LayerUp) { 1 } else { -1 };
             if let Some(id) = with_current_placement(state, |p| step_placement_layer(p, delta)) {
-                state.comparisons.remove(&id);
+                state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
                 let layer = state.current_placement_clone().map(|p| layer_anchor(&p)).unwrap_or(0);
                 state.status_message = Some(format!("Layer: {}", layer));
@@ -1059,7 +1214,7 @@ fn apply_gui_action_inner(
                 let layer = p.layer_of_world_y(py).clamp(0, max);
                 p.layer_mode = LayerMode::Single { layer };
             }) {
-                state.comparisons.remove(&id);
+                state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
                 let layer = state.current_placement_clone().map(|p| layer_anchor(&p)).unwrap_or(0);
                 state.status_message = Some(format!("Layer from player Y {}: {}", py, layer));
@@ -1076,7 +1231,7 @@ fn apply_gui_action_inner(
                     placement_range_shrink(p);
                 }
             }) {
-                state.comparisons.remove(&id);
+                state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
                 state.status_message = Some("Layer range updated".into());
             } else {
@@ -1152,7 +1307,7 @@ fn apply_gui_action_inner(
             } else {
                 state.easy_place.start();
                 state.easy_place_counter = 0;
-                state.status_message = Some("Easy Place: ON (RMB on a missing block — hotbar item picks itself)".into());
+                state.status_message = Some("Easy Place: ON (RMB on a missing block вЂ” hotbar item picks itself)".into());
             }
         }
         GuiAction::SaveState => {
@@ -1165,7 +1320,7 @@ fn apply_gui_action_inner(
     }
 }
 
-// ─── Перемещение размещения (Free / Crosshair) ───
+// в”Ђв”Ђв”Ђ РџРµСЂРµРјРµС‰РµРЅРёРµ СЂР°Р·РјРµС‰РµРЅРёСЏ (Free / Crosshair) в”Ђв”Ђв”Ђ
 
 fn snap_origin_to_player(host: &dyn mod_api::ClientHost, pl: &Placement) -> Option<LocalBlockPos> {
     player_origin(host).map(|player| pl.origin_for_world_min(player))
@@ -1211,7 +1366,7 @@ fn set_move_mode(host: &dyn mod_api::ClientHost, state: &mut ModState, mode: Pla
         }
     });
     if new_origin.is_some() {
-        state.comparisons.remove(&pl.id);
+        state.invalidate_comparison(pl.id);
     }
     let _ = state.save_persistent_state();
     state.status_message = Some(match mode {
@@ -1261,7 +1416,7 @@ fn toggle_moving(host: &dyn mod_api::ClientHost, state: &mut ModState) {
         }
     });
     if new_origin.is_some() {
-        state.comparisons.remove(&pl.id);
+        state.invalidate_comparison(pl.id);
     }
     let _ = state.save_persistent_state();
     state.status_message = Some(match pl.placement_mode {
@@ -1272,7 +1427,7 @@ fn toggle_moving(host: &dyn mod_api::ClientHost, state: &mut ModState) {
 
 fn shift_origin(state: &mut ModState, dx: i32, dy: i32, dz: i32) {
     if let Some(id) = with_current_placement(state, |p| p.shift_origin(dx, dy, dz)) {
-        state.comparisons.remove(&id);
+        state.invalidate_comparison(id);
         let _ = state.save_persistent_state();
         if let Some(origin) = state.placement_clone(id).map(|p| p.origin) {
             state.status_message = Some(format!(
@@ -1303,7 +1458,7 @@ fn update_crosshair_binding(host: &dyn mod_api::ClientHost, state: &mut ModState
     };
     if new_origin != pl.origin {
         state.update_placement(id, |p| p.origin = new_origin);
-        state.comparisons.remove(&id);
+        state.invalidate_comparison(id);
         let _ = state.save_persistent_state();
         state.status_message = Some(format!(
             "Crosshair binding: origin {}, {}, {}",
@@ -1312,7 +1467,7 @@ fn update_crosshair_binding(host: &dyn mod_api::ClientHost, state: &mut ModState
     }
 }
 
-/// Выполнить действие зарегистрированной клавиши (id из `keybinds::HOTKEYS`).
+/// Р’С‹РїРѕР»РЅРёС‚СЊ РґРµР№СЃС‚РІРёРµ Р·Р°СЂРµРіРёСЃС‚СЂРёСЂРѕРІР°РЅРЅРѕР№ РєР»Р°РІРёС€Рё (id РёР· `keybinds::HOTKEYS`).
 fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, id: &str) {
     match id {
         "toggle_screen" => {
@@ -1340,7 +1495,7 @@ fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, i
             });
             match result {
                 Some(id) => {
-                    state.comparisons.remove(&id);
+                    state.invalidate_comparison(id);
                     let _ = state.save_persistent_state();
                     let rot = state
                         .placement_clone(id)
@@ -1353,7 +1508,7 @@ fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, i
         }
         "mirror" => match with_current_placement(state, |p| p.toggle_mirror()) {
             Some(id) => {
-                state.comparisons.remove(&id);
+                state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
                 let mirror = state
                     .placement_clone(id)
@@ -1367,7 +1522,7 @@ fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, i
             let delta = if id == "layer_up" { 1 } else { -1 };
             match with_current_placement(state, |p| step_placement_layer(p, delta)) {
                 Some(pid) => {
-                    state.comparisons.remove(&pid);
+                    state.invalidate_comparison(pid);
                     let _ = state.save_persistent_state();
                     let layer = state
                         .current_placement_clone()
@@ -1387,7 +1542,7 @@ fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, i
                 state.easy_place.start();
                 state.easy_place_counter = 0;
                 state.status_message =
-                    Some("Easy Place: ON (RMB on a missing block — hotbar item picks itself)".into());
+                    Some("Easy Place: ON (RMB on a missing block вЂ” hotbar item picks itself)".into());
             }
         }
         "world_check" => {
@@ -1440,9 +1595,208 @@ fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, i
     }
 }
 
+fn mix_hash(hash: &mut u64, value: u64) {
+    *hash ^= value;
+    *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+}
+
+fn mix_i32(hash: &mut u64, value: i32) {
+    mix_hash(hash, u64::from(value as u32));
+}
+
+/// Fingerprint of every piece of state that changes the section-mesh scene of
+/// huge placements. Small placements stay on the per-frame model path.
+fn section_scene_key(
+    host: &dyn mod_api::ClientHost,
+    state: &ModState,
+    player_y: Option<i32>,
+) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let enabled = state.config.get().enabled;
+    mix_hash(&mut hash, u64::from(enabled));
+    for byte in state.dimension.as_bytes() {
+        mix_hash(&mut hash, u64::from(*byte));
+    }
+    mix_hash(&mut hash, host.block_sprites_version());
+    if !enabled {
+        return hash;
+    }
+    for guard in &state.placements {
+        let Ok(pl) = guard.read() else {
+            continue;
+        };
+        if pl.dimension != state.dimension {
+            continue;
+        }
+        if pl.schematic.total_block_count() <= FULL_GHOST_DETAILS_UP_TO {
+            continue;
+        }
+        let id = pl.id.as_u128();
+        mix_hash(&mut hash, id as u64);
+        mix_hash(&mut hash, (id >> 64) as u64);
+        mix_hash(&mut hash, u64::from(pl.visible));
+        mix_hash(&mut hash, u64::from(pl.opacity));
+        mix_i32(&mut hash, pl.origin.x);
+        mix_i32(&mut hash, pl.origin.y);
+        mix_i32(&mut hash, pl.origin.z);
+        mix_hash(&mut hash, u64::from(pl.rotation.degrees()));
+        let mirror = match pl.mirror {
+            crate::schematic::transform::Mirror::None => 0u64,
+            crate::schematic::transform::Mirror::X => 1,
+            crate::schematic::transform::Mirror::Z => 2,
+            crate::schematic::transform::Mirror::XZ => 3,
+        };
+        mix_hash(&mut hash, mirror);
+        match &pl.layer_mode {
+            LayerMode::Single { layer } => {
+                mix_hash(&mut hash, 0);
+                mix_i32(&mut hash, *layer);
+            }
+            LayerMode::Range {
+                min_layer,
+                max_layer,
+            } => {
+                mix_hash(&mut hash, 1);
+                mix_i32(&mut hash, *min_layer);
+                mix_i32(&mut hash, *max_layer);
+            }
+            LayerMode::AllAbove { min_layer } => {
+                mix_hash(&mut hash, 2);
+                mix_i32(&mut hash, *min_layer);
+            }
+            LayerMode::AllBelow { max_layer } => {
+                mix_hash(&mut hash, 3);
+                mix_i32(&mut hash, *max_layer);
+            }
+            LayerMode::PlayerLayer => {
+                mix_hash(&mut hash, 4);
+                mix_hash(&mut hash, player_y.map_or(u64::MAX, |y| y as u32 as u64));
+            }
+            LayerMode::All => mix_hash(&mut hash, 5),
+        }
+        let style = match pl.render_style {
+            RenderStyle::All => 0u64,
+            RenderStyle::Missing => 1,
+            RenderStyle::WrongBlock => 2,
+            RenderStyle::RegionOutline => 3,
+            RenderStyle::OriginMarker => 4,
+        };
+        mix_hash(&mut hash, style);
+        let comparison = match pl.comparison_mode {
+            ComparisonMode::Off => 0u64,
+            ComparisonMode::On => 1,
+            ComparisonMode::OnHighlight => 2,
+        };
+        mix_hash(&mut hash, comparison);
+        mix_hash(
+            &mut hash,
+            Arc::as_ptr(&pl.schematic) as usize as u64,
+        );
+        mix_hash(&mut hash, pl.schematic.total_block_count() as u64);
+        if let Some(bounds) = pl.schematic.bounds() {
+            mix_i32(&mut hash, bounds.0);
+            mix_i32(&mut hash, bounds.1);
+            mix_i32(&mut hash, bounds.2);
+            mix_i32(&mut hash, bounds.3);
+            mix_i32(&mut hash, bounds.4);
+            mix_i32(&mut hash, bounds.5);
+        }
+        match state.comparisons.get(&pl.id) {
+            Some(cache) if cache.dimension == pl.dimension => {
+                mix_hash(&mut hash, 1);
+                mix_hash(&mut hash, cache.cells.len() as u64);
+                mix_hash(&mut hash, cache.fingerprint);
+            }
+            _ => mix_hash(&mut hash, 0),
+        }
+    }
+    hash
+}
+
+/// Rebuild and publish the section-mesh scene when the extracted state that
+/// feeds it changed (debounced so moving a placement does not rebuild on every
+/// step). Returns true when the loaded terrain sections should be remeshed.
+fn sync_section_geometry(
+    host: &dyn mod_api::ClientHost,
+    state: &ModState,
+    sync: &mut SectionSync,
+) -> bool {
+    const DEBOUNCE_MS: u128 = 120;
+    let player_y = player_world_y(host);
+    let key = section_scene_key(host, state, player_y);
+    let now = std::time::Instant::now();
+    if sync.last_key == Some(key) {
+        sync.pending_key = None;
+        sync.pending_since = None;
+        return false;
+    }
+    if sync.pending_key != Some(key) {
+        sync.pending_key = Some(key);
+        sync.pending_since = Some(now);
+    }
+    let immediate = sync.last_key.is_none();
+    let waited = sync
+        .pending_since
+        .map_or(0, |since| now.duration_since(since).as_millis());
+    if !immediate && waited < DEBOUNCE_MS {
+        return false;
+    }
+
+    let enabled = state.config.get().enabled;
+    let guards: Vec<_> = state
+        .placements
+        .iter()
+        .filter_map(|p| p.read().ok())
+        .collect();
+    let sources: Vec<render::section_geometry::SceneSource<'_>> = guards
+        .iter()
+        .filter_map(|pl| {
+            if !enabled
+                || pl.dimension != state.dimension
+                || !pl.visible
+                || pl.opacity == 0
+                || pl.schematic.total_block_count() <= FULL_GHOST_DETAILS_UP_TO
+                || matches!(
+                    pl.render_style,
+                    RenderStyle::OriginMarker | RenderStyle::RegionOutline
+                )
+            {
+                return None;
+            }
+            let scan_cells = state
+                .comparisons
+                .get(&pl.id)
+                .filter(|c| c.dimension == pl.dimension)
+                .map(|c| c.cells.as_slice());
+            Some(render::section_geometry::SceneSource {
+                placement: pl,
+                scan_cells,
+                player_world_y: player_y,
+            })
+        })
+        .collect();
+
+    let scene = render::section_geometry::build_scene(host, &sources);
+    let had_quads = !render::section_geometry::current_scene().is_empty();
+    let has_quads = !scene.is_empty();
+    let _ = (scene.quad_count(), scene.section_count());
+    render::section_geometry::publish_scene(Arc::new(scene));
+    sync.last_key = Some(key);
+    sync.pending_key = None;
+    sync.pending_since = None;
+    has_quads || had_quads
+}
+
+fn reset_section_geometry(sync: &Mutex<SectionSync>) {
+    if let Ok(mut state) = sync.lock() {
+        *state = SectionSync::default();
+    }
+    render::section_geometry::clear_scene();
+}
+
 #[mod_api::horizon_mod]
 impl Hooks for SchematicHooks {
-    /// Регистрация мода: клавиши для Options > Controls и crash report секция.
+    /// Р РµРіРёСЃС‚СЂР°С†РёСЏ РјРѕРґР°: РєР»Р°РІРёС€Рё РґР»СЏ Options > Controls Рё crash report СЃРµРєС†РёСЏ.
     fn register(&self, registrar: &mut dyn mod_api::Registrar, _context: &mod_api::RegistrationContext) {
         for spec in keybinds::HOTKEYS {
             registrar.register_key_mapping(
@@ -1462,7 +1816,7 @@ impl Hooks for SchematicHooks {
         );
     }
 
-    /// Клиентская инициализация.
+    /// РљР»РёРµРЅС‚СЃРєР°СЏ РёРЅРёС†РёР°Р»РёР·Р°С†РёСЏ.
     fn client_setup(
         &self,
         host: &mut dyn mod_api::ClientHost,
@@ -1474,10 +1828,14 @@ impl Hooks for SchematicHooks {
         ensure_materials_cache(&mut state);
 
         drop(state);
-        let _ = host;
+        if let Ok(mut renderer) = self.ghost_renderer.lock() {
+            renderer.lod_pipeline = None;
+            renderer.ray_uploaded = None;
+        }
+        reset_section_geometry(&self.section_sync);
     }
 
-    /// Клиент загрузил мир.
+    /// РљР»РёРµРЅС‚ Р·Р°РіСЂСѓР·РёР» РјРёСЂ.
     fn client_level_load(
         &self,
         host: &mut dyn mod_api::ClientHost,
@@ -1507,9 +1865,10 @@ impl Hooks for SchematicHooks {
         ));
         drop(state);
         let _ = host;
+        reset_section_geometry(&self.section_sync);
     }
 
-    /// Клик мышью по экрану — элементы GUI.
+    /// РљР»РёРє РјС‹С€СЊСЋ РїРѕ СЌРєСЂР°РЅСѓ вЂ” СЌР»РµРјРµРЅС‚С‹ GUI.
     fn screen_mouse_button_pressed_pre(
         &self,
         host: &dyn mod_api::ClientHost,
@@ -1533,7 +1892,7 @@ impl Hooks for SchematicHooks {
         mod_api::Flow::Cancel
     }
 
-    /// Прокрутка колеса мыши над экраном мода.
+    /// РџСЂРѕРєСЂСѓС‚РєР° РєРѕР»РµСЃР° РјС‹С€Рё РЅР°Рґ СЌРєСЂР°РЅРѕРј РјРѕРґР°.
     fn screen_mouse_scrolled_pre(
         &self,
         host: &dyn mod_api::ClientHost,
@@ -1560,7 +1919,7 @@ impl Hooks for SchematicHooks {
         mod_api::Flow::Cancel
     }
 
-    /// Клиент выгрузил мир.
+    /// РљР»РёРµРЅС‚ РІС‹РіСЂСѓР·РёР» РјРёСЂ.
     fn client_level_unload(
         &self,
         host: &mut dyn mod_api::ClientHost,
@@ -1570,9 +1929,10 @@ impl Hooks for SchematicHooks {
         state.exit_world();
         drop(state);
         let _ = host;
+        reset_section_geometry(&self.section_sync);
     }
 
-    /// Ресурсы перезагружены.
+    /// Р РµСЃСѓСЂСЃС‹ РїРµСЂРµР·Р°РіСЂСѓР¶РµРЅС‹.
     fn client_resources_reloaded(
         &self,
         host: &mut dyn mod_api::ClientHost,
@@ -1580,12 +1940,17 @@ impl Hooks for SchematicHooks {
     ) {
         let mut renderer = self.ghost_renderer.lock().unwrap();
         renderer.refresh_on_reload();
+        renderer.lod_pipeline = None;
         drop(renderer);
-
         let _ = host;
+        if let Ok(mut sync) = self.section_sync.lock() {
+            sync.last_key = None;
+            sync.pending_key = None;
+            sync.pending_since = None;
+        }
     }
 
-    /// Клиентский тик: авто-проверка мира и Easy Place.
+    /// РљР»РёРµРЅС‚СЃРєРёР№ С‚РёРє: Р°РІС‚Рѕ-РїСЂРѕРІРµСЂРєР° РјРёСЂР° Рё Easy Place.
     fn client_tick_pre(
         &self,
         host: &mut dyn mod_api::ClientHost,
@@ -1596,8 +1961,8 @@ impl Hooks for SchematicHooks {
             return;
         }
 
-        // Авто-обновление списка схем из папки `schemas/` (~2 секунды):
-        // новые файлы подхватываются, изменённые перечитываются, удалённые выгружаются.
+        // РђРІС‚Рѕ-РѕР±РЅРѕРІР»РµРЅРёРµ СЃРїРёСЃРєР° СЃС…РµРј РёР· РїР°РїРєРё `schemas/` (~2 СЃРµРєСѓРЅРґС‹):
+        // РЅРѕРІС‹Рµ С„Р°Р№Р»С‹ РїРѕРґС…РІР°С‚С‹РІР°СЋС‚СЃСЏ, РёР·РјРµРЅС‘РЅРЅС‹Рµ РїРµСЂРµС‡РёС‚С‹РІР°СЋС‚СЃСЏ, СѓРґР°Р»С‘РЅРЅС‹Рµ РІС‹РіСЂСѓР¶Р°СЋС‚СЃСЏ.
         state.schema_refresh_tick_counter = state.schema_refresh_tick_counter.wrapping_add(1);
         if state.schema_refresh_tick_counter >= AUTO_SCHEMA_REFRESH_TICKS {
             state.schema_refresh_tick_counter = 0;
@@ -1608,7 +1973,7 @@ impl Hooks for SchematicHooks {
             }
         }
 
-        // Клавиши мода из Options > Controls: consume_click + edge-trigger по удержанию.
+        // РљР»Р°РІРёС€Рё РјРѕРґР° РёР· Options > Controls: consume_click + edge-trigger РїРѕ СѓРґРµСЂР¶Р°РЅРёСЋ.
         if state.hotkey_was_down.len() != keybinds::HOTKEYS.len() {
             state.hotkey_was_down = vec![false; keybinds::HOTKEYS.len()];
         }
@@ -1628,13 +1993,13 @@ impl Hooks for SchematicHooks {
             state.hotkey_was_down[index] = down;
         }
 
-        // Привязка к прицелу: пока размещение в режиме Crosshair и Moving, его край
-        // следует за блоком под прицелом.
+        // РџСЂРёРІСЏР·РєР° Рє РїСЂРёС†РµР»Сѓ: РїРѕРєР° СЂР°Р·РјРµС‰РµРЅРёРµ РІ СЂРµР¶РёРјРµ Crosshair Рё Moving, РµРіРѕ РєСЂР°Р№
+        // СЃР»РµРґСѓРµС‚ Р·Р° Р±Р»РѕРєРѕРј РїРѕРґ РїСЂРёС†РµР»РѕРј.
         update_crosshair_binding(&*host, &mut state);
 
-        // Авто-обновление кэша сравнения для всех размещений в текущем измерении
-        // (в том числе при Compare: off — чтобы установленные блоки не перекрывались
-        // призраком). Если кэша ещё нет, сканируем сразу на следующем тике.
+        // РђРІС‚Рѕ-РѕР±РЅРѕРІР»РµРЅРёРµ РєСЌС€Р° СЃСЂР°РІРЅРµРЅРёСЏ РґР»СЏ РІСЃРµС… СЂР°Р·РјРµС‰РµРЅРёР№ РІ С‚РµРєСѓС‰РµРј РёР·РјРµСЂРµРЅРёРё
+        // (РІ С‚РѕРј С‡РёСЃР»Рµ РїСЂРё Compare: off вЂ” С‡С‚РѕР±С‹ СѓСЃС‚Р°РЅРѕРІР»РµРЅРЅС‹Рµ Р±Р»РѕРєРё РЅРµ РїРµСЂРµРєСЂС‹РІР°Р»РёСЃСЊ
+        // РїСЂРёР·СЂР°РєРѕРј). Р•СЃР»Рё РєСЌС€Р° РµС‰С‘ РЅРµС‚, СЃРєР°РЅРёСЂСѓРµРј СЃСЂР°Р·Сѓ РЅР° СЃР»РµРґСѓСЋС‰РµРј С‚РёРєРµ.
         state.verify_tick_counter = state.verify_tick_counter.wrapping_add(1);
         let dimension = state.dimension.clone();
         let mut ids: Vec<Uuid> = Vec::new();
@@ -1654,14 +2019,44 @@ impl Hooks for SchematicHooks {
         if verify_due {
             state.verify_tick_counter = 0;
             for id in ids {
-                verify_placement(&*host, &mut state, id);
+                let already_active = state
+                    .auto_verify_progress
+                    .as_ref()
+                    .is_some_and(|p| p.placement_id() == id);
+                if !already_active && !state.auto_verify_queue.contains(&id) {
+                    state.auto_verify_queue.push(id);
+                }
+            }
+        }
+        // РђРІС‚Рѕ-РїСЂРѕРІРµСЂРєР° РёРґС‘С‚ РїРѕС€Р°РіРѕРІРѕ РєР°Р¶РґС‹Р№ С‚РёРє: РЅР° РѕРіСЂРѕРјРЅС‹С… СЃС…РµРјР°С… СЃРєР°РЅ
+        // СЂР°СЃС‚СЏРіРёРІР°РµС‚СЃСЏ РЅР° РЅРµСЃРєРѕР»СЊРєРѕ С‚РёРєРѕРІ, РЅРѕ РЅРµ РІС‹Р·С‹РІР°РµС‚ С„СЂРёР·РѕРІ.
+        advance_auto_verify_tick(&*host, &mut state);
+
+        if let Some(result) = crate::schema_files::take_pick_result() {
+            match result {
+                Ok(Some(path)) => finish_schema_import(&*host, &mut state, &path),
+                Ok(None) => {
+                    state.status_message = Some("Import cancelled".into());
+                }
+                Err(why) => {
+                    state.status_message = Some(format!("Import dialog failed: {why}"));
+                }
             }
         }
 
+        let remesh = match self.section_sync.lock() {
+            Ok(mut sync) => sync_section_geometry(&*host, &state, &mut sync),
+            Err(poisoned) => sync_section_geometry(&*host, &state, &mut poisoned.into_inner()),
+        };
+        drop(state);
+        if remesh {
+            render::section_geometry::toggle_biome_parity();
+            host.refresh_biome_colors();
+        }
     }
 
-    /// Easy Place: перед ванильным `key.use` выбираем нужный предмет в хотбаре.
-    /// Клик делает сам игрок (мод не отправляет собственные клики-«принтер»).
+    /// Easy Place: РїРµСЂРµРґ РІР°РЅРёР»СЊРЅС‹Рј `key.use` РІС‹Р±РёСЂР°РµРј РЅСѓР¶РЅС‹Р№ РїСЂРµРґРјРµС‚ РІ С…РѕС‚Р±Р°СЂРµ.
+    /// РљР»РёРє РґРµР»Р°РµС‚ СЃР°Рј РёРіСЂРѕРє (РјРѕРґ РЅРµ РѕС‚РїСЂР°РІР»СЏРµС‚ СЃРѕР±СЃС‚РІРµРЅРЅС‹Рµ РєР»РёРєРё-В«РїСЂРёРЅС‚РµСЂВ»).
     fn interaction_key_mapping_triggered(
         &self,
         host: &mut dyn mod_api::ClientHost,
@@ -1677,8 +2072,8 @@ impl Hooks for SchematicHooks {
         match easy_place_prepare(host, &mut state) {
             EasyPlacePrep::NoTarget | EasyPlacePrep::Ready => mod_api::Flow::Continue,
             EasyPlacePrep::Blocked(_) => {
-                // Блокируем использование, чтобы не поставить не тот предмет,
-                // но Easy Place остаётся включённым и сам заработает позже.
+                // Р‘Р»РѕРєРёСЂСѓРµРј РёСЃРїРѕР»СЊР·РѕРІР°РЅРёРµ, С‡С‚РѕР±С‹ РЅРµ РїРѕСЃС‚Р°РІРёС‚СЊ РЅРµ С‚РѕС‚ РїСЂРµРґРјРµС‚,
+                // РЅРѕ Easy Place РѕСЃС‚Р°С‘С‚СЃСЏ РІРєР»СЋС‡С‘РЅРЅС‹Рј Рё СЃР°Рј Р·Р°СЂР°Р±РѕС‚Р°РµС‚ РїРѕР·Р¶Рµ.
                 event.cancelled = true;
                 event.swing_hand = false;
                 mod_api::Flow::Cancel
@@ -1686,8 +2081,8 @@ impl Hooks for SchematicHooks {
         }
     }
 
-    /// Регистрация standalone-моделей всех ванильных блоков (для нормальной отрисовки)
-    /// и эвристических моделей блоков из модовых пространств имён.
+    /// Р РµРіРёСЃС‚СЂР°С†РёСЏ standalone-РјРѕРґРµР»РµР№ РІСЃРµС… РІР°РЅРёР»СЊРЅС‹С… Р±Р»РѕРєРѕРІ (РґР»СЏ РЅРѕСЂРјР°Р»СЊРЅРѕР№ РѕС‚СЂРёСЃРѕРІРєРё)
+    /// Рё СЌРІСЂРёСЃС‚РёС‡РµСЃРєРёС… РјРѕРґРµР»РµР№ Р±Р»РѕРєРѕРІ РёР· РјРѕРґРѕРІС‹С… РїСЂРѕСЃС‚СЂР°РЅСЃС‚РІ РёРјС‘РЅ.
     /// Ask the host to bake candidate standalone models for every registered
     /// block, plus any extra block ids found in loaded schematics. The model
     /// names are derived from naming rules; blockstate files and geometry are
@@ -1711,7 +2106,31 @@ impl Hooks for SchematicHooks {
         event.models.extend(models);
     }
 
-    /// После запекания ресурсов сбрасываем кэш моделей, чтобы взять новые handle.
+    /// Register the section-geometry renderer that adds the full-detail textured
+    /// quads of huge placements to chunk section meshes.
+    fn add_section_geometry(
+        &self,
+        _context: &mod_api::RegistrationContext,
+        event: &mut mod_api::AddSectionGeometryEvent<'_>,
+    ) {
+        event
+            .renderers
+            .register(Arc::new(render::section_geometry::HugeSectionGeometry));
+    }
+
+    /// Asked when `refresh_biome_colors` rebuilds the terrain: flip one bit of
+    /// the grass tint while a remesh is requested so the engine sees changed
+    /// colours and rebuilds every loaded section with the new schematic scene.
+    fn biome_colors(
+        &self,
+        _host: &dyn mod_api::ClientHost,
+        event: &mut mod_api::BiomeColorsEvent<'_>,
+    ) {
+        if render::section_geometry::biome_parity() != 0 {
+            event.colors.grass ^= 1;
+        }
+    }
+
     fn model_baking_completed(
         &self,
         _host: &mut dyn mod_api::ClientHost,
@@ -1719,10 +2138,10 @@ impl Hooks for SchematicHooks {
     ) {
         if let Ok(mut renderer) = self.ghost_renderer.lock() {
             renderer.refresh_on_reload();
+            renderer.lod_pipeline = None;
         }
     }
 
-    /// Отрисовка ghost блоков (каждый фрейм, без сканирования мира).
     fn submit_custom_geometry(
         &self,
         host: &dyn mod_api::ClientHost,
@@ -1735,47 +2154,85 @@ impl Hooks for SchematicHooks {
         }
 
         let camera = event.view.camera;
+        let frustum = host
+            .camera()
+            .map(|cam| render::ViewFrustum::new(cam.position, &cam.view, &cam.projection));
         let player_y = player_world_y(host);
+        let usage = event.draw.usage();
+        let instance_capacity =
+            usage.instances_capacity.saturating_sub(usage.instances_used) as usize;
+        let cube_capacity = usage.quad_capacity.saturating_sub(usage.quads) as usize / 6;
+        let max_block_limit = instance_capacity.max(cube_capacity);
         let mut blocks: Vec<render::GhostBlockData> = Vec::new();
         let mut lines: Vec<mod_api::WorldLine> = Vec::new();
+        let mut active_ids: HashSet<Uuid> = HashSet::new();
+        let mut block_sources = 0usize;
 
-        for p in &state.placements {
-            let Ok(placement) = p.read() else {
-                continue;
-            };
-            if placement.dimension != state.dimension {
-                continue;
+        {
+            let mut renderer = self.ghost_renderer.lock().unwrap();
+            for p in &state.placements {
+                let Ok(placement) = p.read() else {
+                    continue;
+                };
+                active_ids.insert(placement.id);
+                if placement.dimension != state.dimension {
+                    continue;
+                }
+                // Comparison cache is always used (updated even with Compare: off)
+                // so placed blocks are highlighted green instead of hidden.
+                let comparison = state
+                    .comparisons
+                    .get(&placement.id)
+                    .filter(|c| c.dimension == placement.dimension);
+                let scan_cells = comparison.map(|c| c.cells.as_slice());
+                let style = placement.render_style.clone();
+                let huge = placement.schematic.total_block_count() > FULL_GHOST_DETAILS_UP_TO;
+                // Huge placements are drawn with full-detail textured faces inside
+                // the chunk section meshes (`add_section_geometry`); only their
+                // overlays are emitted here.
+                let section_rendered = huge
+                    && !matches!(
+                        style,
+                        RenderStyle::OriginMarker | RenderStyle::RegionOutline
+                    );
+                let limit = max_block_limit.min(MAX_GHOST_BLOCKS_PER_FRAME);
+                if !section_rendered
+                    && limit > 0
+                    && placement.visible
+                    && placement.opacity > 0
+                    && !matches!(
+                        style,
+                        RenderStyle::OriginMarker | RenderStyle::RegionOutline
+                    )
+                {
+                    let index = renderer.ensure_render_index(&placement);
+                    let start = blocks.len();
+                    blocks.extend(render::collect_placement_blocks_indexed(
+                        &placement,
+                        index,
+                        scan_cells,
+                        camera,
+                        frustum.as_ref(),
+                        GHOST_VIEW_DISTANCE,
+                        player_y,
+                        limit,
+                    ));
+                    if blocks.len() > start {
+                        block_sources += 1;
+                    }
+                }
+                let show_origin = matches!(style, RenderStyle::OriginMarker)
+                    || (cfg.show_origin_marker && !matches!(style, RenderStyle::RegionOutline));
+                if show_origin {
+                    lines.extend(render::origin_marker_lines(&placement, placement.opacity));
+                }
+                let show_outline = matches!(style, RenderStyle::RegionOutline)
+                    || (cfg.show_region_outline && !matches!(style, RenderStyle::OriginMarker));
+                if show_outline {
+                    lines.extend(render::region_outline_lines(&placement, placement.opacity));
+                }
             }
-            // Кэш сравнения используем всегда (он обновляется и при Compare: off),
-            // чтобы установленные блоки рисовались отличной зелёной подсветкой.
-            let scan_cells = state
-                .comparisons
-                .get(&placement.id)
-                .filter(|c| c.dimension == placement.dimension)
-                .map(|c| c.cells.as_slice());
-            let style = placement.render_style.clone();
-            if !matches!(
-                style,
-                RenderStyle::OriginMarker | RenderStyle::RegionOutline
-            ) {
-                blocks.extend(render::collect_placement_blocks(
-                    &placement,
-                    scan_cells,
-                    camera,
-                    GHOST_VIEW_DISTANCE,
-                    player_y,
-                ));
-            }
-            let show_origin = matches!(style, RenderStyle::OriginMarker)
-                || (cfg.show_origin_marker && !matches!(style, RenderStyle::RegionOutline));
-            if show_origin {
-                lines.extend(render::origin_marker_lines(&placement, placement.opacity));
-            }
-            let show_outline = matches!(style, RenderStyle::RegionOutline)
-                || (cfg.show_region_outline && !matches!(style, RenderStyle::OriginMarker));
-            if show_outline {
-                lines.extend(render::region_outline_lines(&placement, placement.opacity));
-            }
+            renderer.retain_render_indices(&active_ids);
         }
 
         for (point, color) in [
@@ -1803,20 +2260,19 @@ impl Hooks for SchematicHooks {
             return;
         }
 
-        // Ближайшие блоки важнее при нехватке лимитов instances/quads.
-        let dist2 = |b: &render::GhostBlockData| -> f64 {
-            let dx = b.world_x as f64 + 0.5 - camera[0];
-            let dy = b.world_y as f64 + 0.5 - camera[1];
-            let dz = b.world_z as f64 + 0.5 - camera[2];
-            dx * dx + dy * dy + dz * dz
-        };
-        blocks.sort_by(|a, b| {
-            dist2(a)
-                .partial_cmp(&dist2(b))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        // Nearest blocks matter most when instances/quads are tight.
+        // A single index already returns blocks sorted by distance.
+        if block_sources > 1 {
+            blocks.sort_by_cached_key(|b| {
+                let dx = b.world_x as f64 + 0.5 - camera[0];
+                let dy = b.world_y as f64 + 0.5 - camera[1];
+                let dz = b.world_z as f64 + 0.5 - camera[2];
+                (dx * dx + dy * dy + dz * dz).to_bits()
+            });
+        }
+        blocks.truncate(max_block_limit.min(MAX_GHOST_BLOCKS_PER_FRAME));
 
-        // Лёгкая окантовка по границам неустановленных блоков (ближайшие в приоритете).
+        // Light outline on unplaced block edges (nearest detailed blocks only).
         if cfg.show_block_outline {
             let usage = event.draw.usage();
             let remaining_lines = usage.line_capacity.saturating_sub(usage.lines) as usize;
@@ -1830,40 +2286,43 @@ impl Hooks for SchematicHooks {
         let mut instance_budget =
             usage.instances_capacity.saturating_sub(usage.instances_used) as usize;
         let mut fallback_blocks: Vec<render::GhostBlockData> = Vec::new();
-        let mut groups: BTreeMap<
-            String,
-            (
-                mod_api::ModelRef,
-                Vec<mod_api::ModelInstance>,
-                Vec<render::GhostBlockData>,
-            ),
-        > = BTreeMap::new();
+        struct InstanceGroup {
+            model_id: String,
+            model_ref: mod_api::ModelRef,
+            instances: Vec<mod_api::ModelInstance>,
+            source_indices: Vec<usize>,
+        }
+        let mut groups: Vec<InstanceGroup> = Vec::new();
+        let mut group_index: HashMap<mod_api::ModelRef, usize> = HashMap::new();
 
         {
-            let mut renderer = self.ghost_renderer.lock().unwrap();
-            for block in blocks {
+            let mut renderer_guard = self.ghost_renderer.lock().unwrap();
+            let renderer = &mut *renderer_guard;
+            for (block_index, block) in blocks.iter().enumerate() {
                 let is_wrong = matches!(
                     block.status,
                     Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
                 );
                 if is_wrong
-                    || block.state_string == "minecraft:air"
+                    || block.state_string.as_ref() == "minecraft:air"
                     || block.state_string.starts_with("minecraft:air[")
                 {
-                    fallback_blocks.push(block);
+                    fallback_blocks.push(block.clone());
                     continue;
                 }
                 let Some(resolved) = renderer
                     .block_models
                     .resolve_render_state(host, &block.state_string)
                 else {
-                    fallback_blocks.push(block);
+                    fallback_blocks.push(block.clone());
                     continue;
                 };
-                if resolved.parts.is_empty() || resolved.parts.len() > instance_budget {
-                    fallback_blocks.push(block);
+                let parts_len = resolved.parts.len();
+                if parts_len == 0 || parts_len > instance_budget {
+                    fallback_blocks.push(block.clone());
                     continue;
                 }
+                let block_state = resolved.block_state;
                 let opacity = ((block.color >> 24) & 0xFF) as u8;
                 let tint_status = if block.status == Some(CellStatus::Match) || block.color_by_status {
                     block.status
@@ -1871,18 +2330,24 @@ impl Hooks for SchematicHooks {
                     None
                 };
                 let color = ghost_model_tint(tint_status, opacity);
-                let tint = resolved
-                    .block_state
-                    .and_then(|state| {
-                        host.block_tint_color(
+                let fallback_tint = render::tint_index_color(&resolved.block_id, 0);
+                let tint = match block_state {
+                    Some(state) if !renderer.untinted_states.contains(&state) => {
+                        match host.block_tint_color(
                             state,
                             0,
                             [block.world_x, block.world_y, block.world_z],
-                        )
-                    })
-                    .map(|rgb| 0xFF00_0000 | (rgb & 0x00FF_FFFF))
-                    .unwrap_or_else(|| render::tint_index_color(&resolved.block_id, 0));
-                instance_budget -= resolved.parts.len();
+                        ) {
+                            Some(rgb) => 0xFF00_0000 | (rgb & 0x00FF_FFFF),
+                            None => {
+                                renderer.untinted_states.insert(state);
+                                fallback_tint
+                            }
+                        }
+                    }
+                    _ => fallback_tint,
+                };
+                instance_budget -= parts_len;
                 for part in &resolved.parts {
                     let instance = mod_api::ModelInstance::new(
                         [block.world_x as f64, block.world_y as f64, block.world_z as f64],
@@ -1892,21 +2357,32 @@ impl Hooks for SchematicHooks {
                         mod_api::Overlay::NONE,
                     )
                     .with_color(color);
-                    if let Some(entry) = groups.get_mut(&part.model) {
-                        entry.1.push(instance);
-                        entry.2.push(block.clone());
+                    if let Some(&idx) = group_index.get(&part.model_ref) {
+                        let group = &mut groups[idx];
+                        group.instances.push(instance);
+                        group.source_indices.push(block_index);
                     } else {
-                        groups.insert(
-                            part.model.clone(),
-                            (part.model_ref, vec![instance], vec![block.clone()]),
-                        );
+                        let idx = groups.len();
+                        group_index.insert(part.model_ref, idx);
+                        groups.push(InstanceGroup {
+                            model_id: part.model.clone(),
+                            model_ref: part.model_ref,
+                            instances: vec![instance],
+                            source_indices: vec![block_index],
+                        });
                     }
                 }
             }
         }
 
         let mut stale_models = Vec::new();
-        for (model_id, (model_ref, instances, sources)) in groups {
+        for group in groups {
+            let InstanceGroup {
+                model_id,
+                model_ref,
+                instances,
+                source_indices,
+            } = group;
             let mut failed = false;
             for chunk in instances.chunks(8192) {
                 if let Err(err) = event.draw.draw_model_instances(model_ref, chunk) {
@@ -1918,7 +2394,7 @@ impl Hooks for SchematicHooks {
                 }
             }
             if failed {
-                fallback_blocks.extend(sources);
+                fallback_blocks.extend(source_indices.into_iter().map(|i| blocks[i].clone()));
             }
         }
         if !stale_models.is_empty() {
@@ -1926,28 +2402,31 @@ impl Hooks for SchematicHooks {
                 for model_id in stale_models {
                     renderer.block_models.forget_model(&model_id);
                 }
+                renderer.untinted_states.clear();
             }
         }
 
         if !fallback_blocks.is_empty() {
             let usage = event.draw.usage();
             let cube_budget = (usage.quad_capacity.saturating_sub(usage.quads) as usize) / 6;
-            let mut quads: Vec<mod_api::WorldQuad> = Vec::with_capacity(fallback_blocks.len() * 6);
-            for block in fallback_blocks.iter().take(cube_budget) {
-                quads.extend(render::build_cube_quads(
-                    block.world_x,
-                    block.world_y,
-                    block.world_z,
-                    fallback_block_color(block),
-                ));
-            }
-            if !quads.is_empty() {
+            let count = fallback_blocks.len().min(cube_budget);
+            if count > 0 {
+                let mut quads: Vec<mod_api::WorldQuad> = Vec::with_capacity(count * 6);
+                for block in fallback_blocks.iter().take(count) {
+                    render::write_cube_quads(
+                        block.world_x,
+                        block.world_y,
+                        block.world_z,
+                        fallback_block_color(block),
+                        &mut quads,
+                    );
+                }
                 let _ = event.draw.quads(&quads);
             }
         }
     }
 
-    /// Клиентские команды `/rustematica ...` для подсказок и подсветки в чате.
+    /// РљР»РёРµРЅС‚СЃРєРёРµ РєРѕРјР°РЅРґС‹ `/rustematica ...` РґР»СЏ РїРѕРґСЃРєР°Р·РѕРє Рё РїРѕРґСЃРІРµС‚РєРё РІ С‡Р°С‚Рµ.
     fn register_client_commands(
         &self,
         _host: &mut dyn mod_api::ClientHost,
@@ -1962,7 +2441,7 @@ impl Hooks for SchematicHooks {
         }
     }
 
-    /// Выполнение чат-команд мода (локально, до отправки на сервер).
+    /// Р’С‹РїРѕР»РЅРµРЅРёРµ С‡Р°С‚-РєРѕРјР°РЅРґ РјРѕРґР° (Р»РѕРєР°Р»СЊРЅРѕ, РґРѕ РѕС‚РїСЂР°РІРєРё РЅР° СЃРµСЂРІРµСЂ).
     fn command(
         &self,
         host: &mut dyn mod_api::ClientHost,
@@ -1977,7 +2456,7 @@ impl Hooks for SchematicHooks {
         mod_api::Flow::Cancel
     }
 
-    /// Обработка клавиш (только нажатие, без повторов удержания).
+    /// РћР±СЂР°Р±РѕС‚РєР° РєР»Р°РІРёС€ (С‚РѕР»СЊРєРѕ РЅР°Р¶Р°С‚РёРµ, Р±РµР· РїРѕРІС‚РѕСЂРѕРІ СѓРґРµСЂР¶Р°РЅРёСЏ).
     fn input_key(
         &self,
         host: &mut dyn mod_api::ClientHost,
@@ -1986,9 +2465,9 @@ impl Hooks for SchematicHooks {
         if event.action != mod_api::KeyAction::Press {
             return;
         }
-        // В игровом мире (без экрана) клавиши обрабатываются в client_tick_pre через
-        // consume_click зарегистрированных привязок. Здесь — только когда открыт наш экран,
-        // чтобы клавиши работали и в GUI с учётом текущего кеймаппинга из Controls.
+        // Р’ РёРіСЂРѕРІРѕРј РјРёСЂРµ (Р±РµР· СЌРєСЂР°РЅР°) РєР»Р°РІРёС€Рё РѕР±СЂР°Р±Р°С‚С‹РІР°СЋС‚СЃСЏ РІ client_tick_pre С‡РµСЂРµР·
+        // consume_click Р·Р°СЂРµРіРёСЃС‚СЂРёСЂРѕРІР°РЅРЅС‹С… РїСЂРёРІСЏР·РѕРє. Р—РґРµСЃСЊ вЂ” С‚РѕР»СЊРєРѕ РєРѕРіРґР° РѕС‚РєСЂС‹С‚ РЅР°С€ СЌРєСЂР°РЅ,
+        // С‡С‚РѕР±С‹ РєР»Р°РІРёС€Рё СЂР°Р±РѕС‚Р°Р»Рё Рё РІ GUI СЃ СѓС‡С‘С‚РѕРј С‚РµРєСѓС‰РµРіРѕ РєРµР№РјР°РїРїРёРЅРіР° РёР· Controls.
         if host.mod_screen() != Some(MOD_ID) {
             return;
         }
@@ -2010,7 +2489,7 @@ impl Hooks for SchematicHooks {
         }
     }
 
-    /// Экран мода — замена/открытие.
+    /// Р­РєСЂР°РЅ РјРѕРґР° вЂ” Р·Р°РјРµРЅР°/РѕС‚РєСЂС‹С‚РёРµ.
     fn screen_opening(
         &self,
         _host: &dyn mod_api::ClientHost,
@@ -2019,7 +2498,7 @@ impl Hooks for SchematicHooks {
         None
     }
 
-    /// Отрисовка экрана: GUI мод-экрана.
+    /// РћС‚СЂРёСЃРѕРІРєР° СЌРєСЂР°РЅР°: GUI РјРѕРґ-СЌРєСЂР°РЅР°.
     fn screen_render_post(
         &self,
         host: &dyn mod_api::ClientHost,
@@ -2041,7 +2520,7 @@ impl Hooks for SchematicHooks {
     }
 }
 
-// ─── Crash Report Section ───
+// в”Ђв”Ђв”Ђ Crash Report Section в”Ђв”Ђв”Ђ
 
 struct CrashSectionCaches {
     active_placements: usize,
@@ -2081,6 +2560,35 @@ mod tests {
 
     fn sample_placement() -> Placement {
         Placement::new(Arc::new(sample_schematic()), LocalBlockPos::new(0, 64, 0))
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_large_outline_and_collection() {
+        use std::time::Instant;
+        let mut blocks = Vec::with_capacity(16_384);
+        'outer: for y in 0..16 {
+            for z in 0..32 {
+                for x in 0..32 {
+                    let opacity = 170u8;
+                    blocks.push(render::GhostBlockData::new(
+                        100 + x, 64 + y, 100 + z,
+                        std::sync::Arc::<str>::from("minecraft:stone"),
+                        ((opacity as u32) << 24) | 0x0040_C040,
+                    ));
+                    if blocks.len() == 16_384 { break 'outer; }
+                }
+            }
+        }
+        println!("blocks={} lines16k={}", blocks.len(), render::unplaced_block_outline_lines(&blocks, 16384).len());
+        for max_lines in [16_384usize, 65_536, 200_000] {
+            let t0 = Instant::now();
+            let mut n = 0usize;
+            for _ in 0..20 {
+                n = render::unplaced_block_outline_lines(&blocks, max_lines).len();
+            }
+            println!("outline max={} lines={} 20x: {:?}", max_lines, n, t0.elapsed());
+        }
     }
 
     #[test]
@@ -2162,11 +2670,11 @@ mod tests {
         state.placements.push(std::sync::RwLock::new(pl));
         let found = schematic_block_at(&state, 0, 64, 0, Some(64)).unwrap();
         assert_eq!(found.0, "minecraft:stone");
-        // (1,64,0) — воздух в схеме, не находится.
+        // (1,64,0) вЂ” РІРѕР·РґСѓС… РІ СЃС…РµРјРµ, РЅРµ РЅР°С…РѕРґРёС‚СЃСЏ.
         assert!(schematic_block_at(&state, 1, 64, 0, Some(64)).is_none());
         assert!(schematic_block_at(&state, 0, 64, 1, Some(64)).is_none());
         assert!(schematic_block_at(&state, 5, 64, 0, Some(64)).is_none());
-        // Слой вне фильтра не находится.
+        // РЎР»РѕР№ РІРЅРµ С„РёР»СЊС‚СЂР° РЅРµ РЅР°С…РѕРґРёС‚СЃСЏ.
         state.update_placement(id, |p| p.layer_mode = LayerMode::Single { layer: 1 });
         assert!(schematic_block_at(&state, 0, 64, 0, Some(64)).is_none());
     }
@@ -2174,7 +2682,7 @@ mod tests {
     #[test]
     fn ghost_model_tint_keeps_alpha_and_status_color() {
         assert_eq!(ghost_model_tint(None, 170), 0xAAFF_FFFF);
-        // Отсутствующие блоки полупрозрачные, установленные — плотная зелёная подсветка.
+        // РћС‚СЃСѓС‚СЃС‚РІСѓСЋС‰РёРµ Р±Р»РѕРєРё РїРѕР»СѓРїСЂРѕР·СЂР°С‡РЅС‹Рµ, СѓСЃС‚Р°РЅРѕРІР»РµРЅРЅС‹Рµ вЂ” РїР»РѕС‚РЅР°СЏ Р·РµР»С‘РЅР°СЏ РїРѕРґСЃРІРµС‚РєР°.
         assert_eq!(effective_ghost_alpha(Some(CellStatus::Missing), 170), 170);
         assert_eq!(
             ghost_model_tint(Some(CellStatus::Missing), 170),

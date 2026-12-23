@@ -2,6 +2,25 @@
 
 All notable changes to Rustematica are documented here.
 
+## [1.1.0] - 2026-12-24
+
+### Added
+- Schemas tab: **Import...** button opens the system file dialog, copies the chosen `.litematic` / `.schem` into `%APPDATA%\rustematica\schemas\` (with safe collision handling: identical files are reused, different files get a ` (2)` suffix), reloads the folder immediately and selects the imported schema. **Open folder** opens the schemas folder in the desktop file manager.
+
+### Compatibility
+- Updated for Horizon Launcher `0.2.117` and Minecraft Java Edition `26.4.1` (Horizon commit `fe2aeab55844548807f4d4569ef6d4eae54906b1`, mixins `4b21053b491513f3991272cca1898e39889de06c`). Supported schematic content now covers all releases from 1.20 through 26.4.1.
+
+### Rendering
+- Huge placements (>512 blocks) now render as full-detail textured block faces inside chunk section meshes (`add_section_geometry`), using the player's own block models (`block_sprites`): no downsampling, real textures/biome tints, multi-layer faces, slabs, torches and torches' small cuboid models. This replaces the earlier coarse LOD/custom-pipeline experiments that dropped one-block-thick shell details.
+- Small placements keep the per-frame textured model path with opacity and status colours.
+
+### Performance
+- Huge schematics stay smooth: each placement now keeps a spatial render index (16×16×16 sections) that is built once per schematic content and updated automatically after edits or reloads. Every frame only the sections near the camera are queried, and ghost blocks are limited by the frame's instance/quad budget (at most 16,384 blocks), so large builds no longer scan the whole schematic or rebuild maps each frame.
+- Automatic world verification now runs step by step across ticks (bounded cells and ~1 ms per tick instead of one long full scan), keeping the previous comparison cache until the new scan finishes. Manual **Verify** and comparison commands stay synchronous with unchanged results.
+- Verification compares block states by cached handles instead of parsing state strings per block; sparse regions are handled incrementally.
+- Outline rendering deduplicates block edges with a compact per-region bitset and a fast hasher; block model lookups and tint queries are cached per block state.
+- Added regression tests and synthetic benchmarks for large placements (index build/collection, outline generation, budgeted scanning).
+
 ## [1.0.4] - 2026-12-23
 
 ### Added

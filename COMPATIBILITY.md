@@ -4,20 +4,20 @@
 
 | Component | Version / commit | Status |
 |-----------|------------------|--------|
-| Mod version | `1.0.4` | Release |
-| Horizon Launcher | `0.2.0` | Tested |
-| Horizon game | Minecraft Java Edition `26.3` | Tested |
-| Horizon commit (native) | `c666da0ce8ba97d5542e9d321d40f9df10455e29` | Pinned in manifest |
-| Mixins commit | `c666da0ce8ba97d5542e9d321d40f9df10455e29` | Pinned in manifest |
+| Mod version | `1.1.0` | Release |
+| Horizon Launcher | `0.2.117` | Tested |
+| Horizon game | Minecraft Java Edition `26.4.1` | Tested |
+| Horizon commit (native) | `fe2aeab55844548807f4d4569ef6d4eae54906b1` | Pinned in manifest |
+| Mixins commit | `4b21053b491513f3991272cca1898e39889de06c` | Pinned in manifest |
 | Content API | `0.2` | Manifest |
 
-`horizon-mod.toml` pins the Dec 20 Horizon commit. Build with launcher 0.2.0:
+`horizon-mod.toml` pins the Dec 23 Horizon commit. Build with launcher 0.2.117:
 
 ```sh
-horizon-launcher native-build --trust-native-code --version nightly-2026-12-20-c666da0 <path-to-mod-folder>
+horizon-launcher native-build --trust-native-code --version nightly-2026-12-23-fe2aeab <path-to-mod-folder>
 ```
 
-Then install `dist/rustematica-1.0.4.hmod` (or `rustematica.hmod`) into `horizon-native-mods` and restart the game. Put `.litematic`/`.schem` files into `%APPDATA%\rustematica\schemas\`; the folder is auto-refreshed about every 2 seconds (new/changed files reload, deleted files unload with their placements), and **Reload** / `/rustematica reload` forces an immediate refresh.
+Then install `dist/rustematica-1.1.0.hmod` (or `rustematica.hmod`) into `horizon-native-mods` and restart the game. Put `.litematic`/`.schem` files into `%APPDATA%\rustematica\schemas\`; the folder is auto-refreshed about every 2 seconds (new/changed files reload, deleted files unload with their placements), and **Reload** / `/rustematica reload` forces an immediate refresh.
 
 ## Schematic format compatibility
 
@@ -26,9 +26,9 @@ Supported input:
 - Litematica `.litematic` (any `Version` / `MinecraftDataVersion`; palette states are normalized on load).
 - Sponge `.schem` v2 and v3 (WorldEdit 7.x).
 
-Horizon runtime: **Minecraft Java Edition 26.3**.
+Horizon runtime: **Minecraft Java Edition 26.4.1**.
 
-Supported schematic content: all Minecraft Java Edition releases from **1.20 through 26.3** — 1.20, 1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, 1.21.1, 1.21.2, 1.21.3, 1.21.4, 1.21.5, 1.21.6, 1.21.7, 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.1.1, 26.1.2, 26.2, 26.3. Normalization in `src/version_compat.rs`:
+Supported schematic content: all Minecraft Java Edition releases from **1.20 through 26.4.1** — 1.20, 1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, 1.21.1, 1.21.2, 1.21.3, 1.21.4, 1.21.5, 1.21.6, 1.21.7, 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.1.1, 26.1.2, 26.2, 26.3, 26.4.1. Normalization in `src/version_compat.rs`:
 
 - Block id renames such as `grass` to `short_grass` (1.20.3), `chain` to `iron_chain` (1.21.9), plus legacy aliases.
 - `creaking_heart` property history (`creaking`/`active` to `creaking_heart_state`).
@@ -42,7 +42,7 @@ Schematics created with `/rustematica save-schema <name>` are written as Litemat
 
 ## Known compatibility notes
 
-- Ghost models are drawn through `WorldDrawContext::draw_model_instances` with `ModelInstance::color`, which multiplies alpha and status colour on every face and uses the engine's terrain-model materials (including translucent sorting and depth testing).
-- The view budget is 16,384 model instances. Visible ghost blocks nearest the camera are added first; excess blocks or unresolved models fall back to coloured world quads (4,096-quad budget).
+- Huge placements (>512 blocks) are drawn by adding full-detail textured block faces to chunk section meshes through `add_section_geometry`, using the player's own baked block models and sprites (`block_sprites`). They render in the terrain pass and are visible within the loaded chunks (render distance).
+- Small placements (<=512 blocks) are drawn through `WorldDrawContext::draw_model_instances` with `ModelInstance::color` (alpha and status colour, engine terrain-model materials). Overlays use world lines; fallback quads use the shared 4,096-quad budget.
 - Shader packs/resource packs that replace block models or world rendering may alter mod appearance.
 - `export_unloaded_mode`: `0` refuses saving when selected chunks are not loaded; `1` explicitly writes unloaded chunks as air.

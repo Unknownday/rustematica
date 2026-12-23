@@ -254,7 +254,7 @@ mod tests {
 
         // Verify that only Missing, WrongBlock, WrongState, Unknown are included
         for ghost in &ghosts {
-            if ghost.state_string != "minecraft:air" {
+            if ghost.state_string.as_ref() != "minecraft:air" {
                 panic!("unexpected state_string: {}", ghost.state_string);
             }
         }

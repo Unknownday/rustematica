@@ -194,6 +194,7 @@ fn finish_schematic(
         block_entities,
         raw_root: Some(root.clone()),
         data_version: body.get_int("DataVersion").unwrap_or(0),
+        revision: 0,
     };
     schematic.metadata.block_count = schematic.total_block_count() as i64;
     Ok(schematic)

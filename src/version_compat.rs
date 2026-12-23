@@ -182,6 +182,7 @@ pub fn normalize_schematic(schematic: &mut Schematic) {
             normalize_entry(entry);
         }
     }
+    schematic.revision = schematic.revision.wrapping_add(1);
 }
 
 /// Normalize a whole schematic against the running game's block metadata.
@@ -191,6 +192,7 @@ pub fn normalize_schematic_with_host(schematic: &mut Schematic, host: &dyn Clien
             normalize_entry_with_host(entry, host);
         }
     }
+    schematic.revision = schematic.revision.wrapping_add(1);
 }
 
 #[cfg(test)]

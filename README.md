@@ -2,7 +2,7 @@
 
 <img src="icon.png" alt="Rustematica icon" width="128" align="right">
 
-**Version 1.0.4** · Native Rust mod for Horizon (Minecraft Java Edition 26.3)
+**Version 1.1.0** · Native Rust mod for Horizon (Minecraft Java Edition 26.4.1)
 
 **English** | **Русский**
 
@@ -16,10 +16,12 @@ Rustematica is a schematic viewer, verifier and building assistant for Horizon. 
 
 ### Features
 
-- **Minecraft Java Edition 1.20–26.3 schematics**: all releases are supported: 1.20, 1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, 1.21.1, 1.21.2, 1.21.3, 1.21.4, 1.21.5, 1.21.6, 1.21.7, 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.1.1, 26.1.2, 26.2, 26.3. Renamed blocks and changed block-state properties are normalized automatically on load.
+- **Minecraft Java Edition 1.20–26.4.1 schematics**: all releases are supported: 1.20, 1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, 1.21.1, 1.21.2, 1.21.3, 1.21.4, 1.21.5, 1.21.6, 1.21.7, 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.1.1, 26.1.2, 26.2, 26.3, 26.4.1. Renamed blocks and changed block-state properties are normalized automatically on load.
 - **Auto-refresh from the schemas folder**: new, changed and deleted `.litematic` / `.schem` files in `%APPDATA%\rustematica\schemas\` are detected automatically about every 2 seconds. New schematics appear in the list, changed files reload and update existing placements in place (their comparison cache resets), and deleted files unload their schematics and placements. Failed reloads keep the previous cached schema and show the error in the status bar.
+- **Import from the Schemas tab**: the **Import...** button opens the system file dialog; the chosen `.litematic` / `.schem` file is copied into `%APPDATA%\rustematica\schemas\` (never overwriting an existing different file — it gets a ` (2)` suffix), loaded immediately and selected for **Add placement**. **Open folder** opens the schemas folder in the desktop file manager.
 - **Real block models with working transparency**: stairs, slabs, doors, fences, walls, glass, panes and other blocks are rendered from the player's own blockstate files, baked models and sprites at runtime. Placement opacity and status colour are applied to every face, including translucent blocks.
 - **Stable translucent rendering**: the engine's terrain-model path depth-tests ghosts so they do not show through real blocks and sorts translucent copies far-to-near.
+- **Smooth on huge schematics**: each placement keeps a spatial render index (16³ sections) so every frame only looks near the camera and caps ghost blocks by the frame budget (up to 16,384 nearest blocks). Automatic verification advances step by step across ticks instead of freezing on long full scans; manual Verify stays synchronous.
 - **Automatic world verification** (runs even with `Compare: off`):
   - correctly installed blocks are highlighted in solid green (visible at night);
   - uninstalled blocks are translucent with a thin outline (natural textures with `Compare: off`, red/pink with `Compare: on`);
@@ -36,16 +38,16 @@ Rustematica is a schematic viewer, verifier and building assistant for Horizon. 
 
 ### Installation
 
-1. Install `rustematica.hmod` (in `dist/rustematica-1.0.4.hmod`) into the launcher's `horizon-native-mods` folder.
-2. Build and trust the native code with Horizon Launcher 0.2.0:
+1. Install `rustematica.hmod` (in `dist/rustematica-1.1.0.hmod`) into the launcher's `horizon-native-mods` folder.
+2. Build and trust the native code with Horizon Launcher 0.2.117:
    ```sh
-   horizon-launcher native-build --trust-native-code --version nightly-2026-12-20-c666da0 <path-to-this-folder>
+   horizon-launcher native-build --trust-native-code --version nightly-2026-12-23-fe2aeab <path-to-this-folder>
    ```
    (or run `horizon-launcher native-build --trust-native-code` for installed mods).
-3. Launch Horizon (Minecraft 26.3, Horizon commit `c666da0`).
+3. Launch Horizon (Minecraft 26.4.1, Horizon commit `fe2aeab`).
 4. **Where to put schematics:** copy `.litematic` / `.schem` files into `%APPDATA%\rustematica\schemas\` (`C:\Users\<your name>\AppData\Roaming\rustematica\schemas\`); they are picked up automatically within about 2 seconds, or press **Reload** on the Schemas tab / run `/rustematica reload` for an immediate refresh. Data from the previous `%APPDATA%\rustematic\` and older `%APPDATA%\horizon_schematic\` folders is migrated automatically on first launch.
 
-The mod performs no network requests and does not launch external programs. The `.hmod` package contains no Minecraft/Mojang game-data tables: block-state defaults, blockstate files, model geometry and textures are read from the player's running game and active resource packs.
+The mod performs no network requests. It opens the system file picker only when you press **Import...**, and the desktop file manager only when you press **Open folder**. The `.hmod` package contains no Minecraft/Mojang game-data tables: block-state defaults, blockstate files, model geometry and textures are read from the player's running game and active resource packs.
 
 ### Building and testing
 
@@ -61,7 +63,7 @@ Release package (manual deterministic zip used in this repository):
 horizon-mod.toml, icon.png, Cargo.toml, Cargo.lock, LICENSE, README.md, assets/**, src/**
 ```
 
-The built release artifact is `dist/rustematica-1.0.4.hmod`.
+The built release artifact is `dist/rustematica-1.1.0.hmod`.
 
 ### Removal
 
@@ -110,7 +112,7 @@ See [docs/user-guide.md](docs/user-guide.md) for the full guide.
 
 ```text
 rustematica/
-├── horizon-mod.toml          # mod manifest (id rustematica, version 1.0.4, Horizon pins)
+├── horizon-mod.toml          # mod manifest (id rustematica, version 1.1.0, Horizon pins)
 ├── Cargo.toml / Cargo.lock   # Rust package and pinned dependencies
 ├── icon.png                  # mod icon (512×512)
 ├── README.md                 # English + Russian documentation
@@ -126,7 +128,7 @@ rustematica/
 
 ### Compatibility
 
-See [COMPATIBILITY.md](COMPATIBILITY.md). Verified with Horizon Launcher 0.2.0, Minecraft 26.3, Horizon commit `c666da0ce8ba97d5542e9d321d40f9df10455e29`.
+See [COMPATIBILITY.md](COMPATIBILITY.md). Verified with Horizon Launcher 0.2.117, Minecraft 26.4.1, Horizon commit `fe2aeab55844548807f4d4569ef6d4eae54906b1`.
 
 ### License
 
@@ -136,7 +138,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## Русский
 
-**Rustematica** — нативный Rust-мод для Horizon (Minecraft Java Edition 26.3): просмотр схем, проверка постройки, помощник установки блоков и создание схем из выделенной области мира.
+**Rustematica** — нативный Rust-мод для Horizon (Minecraft Java Edition 26.4.1): просмотр схем, проверка постройки, помощник установки блоков и создание схем из выделенной области мира.
 
 ### Куда положить схемы
 
@@ -144,10 +146,11 @@ MIT — see [LICENSE](LICENSE).
 
 ### Возможности
 
-- **Схемы Minecraft Java Edition 1.20–26.3**: поддерживаются все релизы: 1.20, 1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, 1.21.1, 1.21.2, 1.21.3, 1.21.4, 1.21.5, 1.21.6, 1.21.7, 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.1.1, 26.1.2, 26.2, 26.3. Переименованные блоки и изменившиеся свойства block state нормализуются автоматически при загрузке.
+- **Схемы Minecraft Java Edition 1.20–26.4.1**: поддерживаются все релизы: 1.20, 1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, 1.21.1, 1.21.2, 1.21.3, 1.21.4, 1.21.5, 1.21.6, 1.21.7, 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.1.1, 26.1.2, 26.2, 26.3, 26.4.1. Переименованные блоки и изменившиеся свойства block state нормализуются автоматически при загрузке.
 - **Авто-обновление схем из папки**: новые, изменённые и удалённые файлы `.litematic` / `.schem` в `%APPDATA%\rustematica\schemas\` обнаруживаются автоматически примерно раз в 2 секунды. Новые схемы появляются в списке, изменённые перечитываются и обновляют существующие размещения на месте (кэш сравнения сбрасывается), а удалённые выгружают свои схемы и размещения. При ошибке перечитывания сохраняется предыдущая схема из кэша, а ошибка показывается в статус-баре.
 - **Настоящие модели блоков и рабочая прозрачность**: лестницы, плиты, двери, заборы, стены, стекло, панели и другие блоки рисуются из собственных blockstate-файлов, моделей и спрайтов игры во время работы. Прозрачность размещения и цвет статуса применяются ко всем граням, включая полупрозрачные блоки.
 - **Стабильный полупрозрачный рендер**: движок проверяет глубину для призраков (они не просвечивают сквозь реальные блоки) и сортирует полупрозрачные копии от дальних к ближним.
+- **Плавная работа на огромных схемах**: для каждого размещения строится пространственный индекс рендера (секции 16³), поэтому каждый кадр опрашиваются только секции рядом с камерой, а число призрачных блоков ограничено бюджетом кадра (до 16 384 ближайших блоков). Автоматическая проверка мира идёт пошагово между тиками и не подвешивает игру; ручная команда Verify по-прежнему синхронная.
 - **Автоматическая проверка мира** (работает даже при `Compare: off`):
   - правильно установленные блоки — плотная зелёная подсветка (видно даже ночью);
   - неустановленные — полупрозрачные с тонкой окантовкой (натуральные текстуры при `Compare: off`, красно-розовые при `Compare: on`);
@@ -164,13 +167,13 @@ MIT — see [LICENSE](LICENSE).
 
 ### Установка
 
-1. Установите `rustematica.hmod` (в `dist/rustematica-1.0.4.hmod`) в папку `horizon-native-mods`.
-2. Соберите и доверьте native-код через Horizon Launcher 0.2.0:
+1. Установите `rustematica.hmod` (в `dist/rustematica-1.1.0.hmod`) в папку `horizon-native-mods`.
+2. Соберите и доверьте native-код через Horizon Launcher 0.2.117:
    ```sh
-   horizon-launcher native-build --trust-native-code --version nightly-2026-12-20-c666da0 <путь-к-папке>
+   horizon-launcher native-build --trust-native-code --version nightly-2026-12-23-fe2aeab <путь-к-папке>
    ```
    (или `horizon-launcher native-build --trust-native-code` для установленных модов).
-3. Запустите Horizon (Minecraft 26.3, коммит Horizon `c666da0`).
+3. Запустите Horizon (Minecraft 26.4.1, коммит Horizon `fe2aeab`).
 4. **Куда положить схемы:** скопируйте файлы `.litematic` / `.schem` в `%APPDATA%\rustematica\schemas\` (`C:\Users\<имя>\AppData\Roaming\rustematica\schemas\`); они подхватываются автоматически примерно через 2 секунды, либо нажмите **Reload** на вкладке Schemas / выполните `/rustematica reload` для немедленного обновления. Данные из предыдущей папки `%APPDATA%\rustematic\` и старой `%APPDATA%\horizon_schematic\` переносятся автоматически при первом запуске.
 
 Мод не выполняет сетевых запросов и не запускает внешние программы. Пакет `.hmod` не содержит таблиц игровых данных Minecraft/Mojang: значения block state по умолчанию, blockstate-файлы, геометрия моделей и текстуры читаются из запущенной игры и активных наборов ресурсов игрока.
@@ -183,7 +186,7 @@ MIT — see [LICENSE](LICENSE).
 cargo test
 ```
 
-Релизный пакет `.hmod`: `dist/rustematica-1.0.4.hmod` (состав: `horizon-mod.toml`, `icon.png`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `assets/**`, `src/**`).
+Релизный пакет `.hmod`: `dist/rustematica-1.1.0.hmod` (состав: `horizon-mod.toml`, `icon.png`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `assets/**`, `src/**`).
 
 ### Удаление
 
@@ -217,7 +220,7 @@ cargo test
 
 ### Совместимость
 
-См. [COMPATIBILITY.md](COMPATIBILITY.md). Проверено на Horizon Launcher 0.2.0, Minecraft 26.3, коммит Horizon `c666da0ce8ba97d5542e9d321d40f9df10455e29`.
+См. [COMPATIBILITY.md](COMPATIBILITY.md). Проверено на Horizon Launcher 0.2.117, Minecraft 26.4.1, коммит Horizon `fe2aeab55844548807f4d4569ef6d4eae54906b1`.
 
 ### Лицензия
 
