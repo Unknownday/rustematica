@@ -253,7 +253,12 @@ fn reply_placement_list(host: &mut dyn ClientHost, state: &mut ModState, title: 
 
 fn reply_schemas(host: &mut dyn ClientHost, state: &mut ModState) {
     if state.schemas.is_empty() {
-        say(host, state, "No schemas loaded. Put .litematic/.schem into schemas/ and run /rustematica reload");
+        let dir = state.storage.schemas_dir().display().to_string();
+        say(
+            host,
+            state,
+            format!("No schemas loaded. Put .litematic/.schem files into {dir} and run /rustematica reload"),
+        );
         return;
     }
     let mut keys: Vec<String> = state.schemas.keys().cloned().collect();
@@ -406,7 +411,8 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
         "reload" => {
             crate::load_all_schemas_with_host(host, state);
             let count = state.schemas.len();
-            say(host, state, format!("Reloaded {} schema(s) from schemas/", count));
+            let dir = state.storage.schemas_dir().display().to_string();
+            say(host, state, format!("Reloaded {} schema(s) from {}", count, dir));
         }
         "select-schema" | "schema" => {
             let Some(name) = rest.first() else {

@@ -2,11 +2,15 @@
 
 <img src="icon.png" alt="Rustematica icon" width="128" align="right">
 
-**Version 1.0.1** · Native Rust mod for Horizon (Minecraft Java Edition 26.3)
+**Version 1.0.2** · Native Rust mod for Horizon (Minecraft Java Edition 26.3)
 
 **English** | **Русский**
 
 Rustematica is a schematic viewer, verifier and building assistant for Horizon. It loads Litematica (`.litematic`) and Sponge (`.schem` v2/v3) schematics, renders detailed ghost block models with real textures, verifies the world, helps place blocks with Easy Place, and can save a selected world area back into a `.litematic` schematic.
+
+### Where to put schematics
+
+**Put `.litematic` / `.schem` files into `%APPDATA%\rustematic\schemas\`** — on Windows this is `C:\Users\<your name>\AppData\Roaming\rustematic\schemas\`. Then open the **Schemas** tab in game (`O`) and press **Reload** (or run `/rustematica reload`), select the schematic and press **Add placement**. Schematics saved with `/rustematica save-schema <name>` are written to this same folder. On first launch, data from the older `%APPDATA%\rustematica\` and `%APPDATA%\horizon_schematic\` folders is copied into `%APPDATA%\rustematic\` automatically if the new folder does not exist yet.
 
 ## English
 
@@ -31,14 +35,14 @@ Rustematica is a schematic viewer, verifier and building assistant for Horizon. 
 
 ### Installation
 
-1. Install `rustematica.hmod` (in `dist/rustematica-1.0.1.hmod`) into the launcher's `horizon-native-mods` folder.
+1. Install `rustematica.hmod` (in `dist/rustematica-1.0.2.hmod`) into the launcher's `horizon-native-mods` folder.
 2. Build and trust the native code with Horizon Launcher 0.2.0:
    ```sh
    horizon-launcher native-build --trust-native-code --version nightly-2026-12-20-c666da0 <path-to-this-folder>
    ```
    (or run `horizon-launcher native-build --trust-native-code` for installed mods).
 3. Launch Horizon (Minecraft 26.3, Horizon commit `c666da0`).
-4. Put schematics into `%APPDATA%\rustematica\schemas\`. Data from the legacy `%APPDATA%\horizon_schematic\` folder is migrated automatically on first launch.
+4. **Where to put schematics:** copy `.litematic` / `.schem` files into `%APPDATA%\rustematic\schemas\` (`C:\Users\<your name>\AppData\Roaming\rustematic\schemas\`), then press **Reload** on the Schemas tab or run `/rustematica reload`. Data from the older `%APPDATA%\rustematica\` and `%APPDATA%\horizon_schematic\` folders is migrated automatically on first launch.
 
 The mod performs no network requests and does not launch external programs. The `.hmod` package contains no Minecraft/Mojang game-data tables: block-state defaults, blockstate files, model geometry and textures are read from the player's running game and active resource packs.
 
@@ -56,14 +60,14 @@ Release package (manual deterministic zip used in this repository):
 horizon-mod.toml, icon.png, Cargo.toml, Cargo.lock, LICENSE, README.md, assets/**, src/**
 ```
 
-The built release artifact is `dist/rustematica-1.0.1.hmod`.
+The built release artifact is `dist/rustematica-1.0.2.hmod`.
 
 ### Removal
 
 1. Remove `rustematica.hmod` from `horizon-native-mods` (or disable it on the launcher's Mods page).
 2. Remove `mod.rustematica:true` from `horizon-mods.txt` if present.
 3. Run `horizon-launcher native-build --trust-native-code` again.
-4. Optionally delete `%APPDATA%\rustematica\`.
+4. Optionally delete `%APPDATA%\rustematic\`.
 
 ### Hotkeys
 
@@ -105,7 +109,7 @@ See [docs/user-guide.md](docs/user-guide.md) for the full guide.
 
 ```text
 rustematica/
-├── horizon-mod.toml          # mod manifest (id rustematica, version 1.0.1, Horizon pins)
+├── horizon-mod.toml          # mod manifest (id rustematica, version 1.0.2, Horizon pins)
 ├── Cargo.toml / Cargo.lock   # Rust package and pinned dependencies
 ├── icon.png                  # mod icon (512×512)
 ├── README.md                 # English + Russian documentation
@@ -133,6 +137,10 @@ MIT — see [LICENSE](LICENSE).
 
 **Rustematica** — нативный Rust-мод для Horizon (Minecraft Java Edition 26.3): просмотр схем, проверка постройки, помощник установки блоков и создание схем из выделенной области мира.
 
+### Куда положить схемы
+
+**Положите файлы `.litematic` / `.schem` в папку `%APPDATA%\rustematic\schemas\`** — на Windows это `C:\Users\<имя>\AppData\Roaming\rustematic\schemas\`. Затем откройте в игре вкладку **Schemas** (`O`) и нажмите **Reload** (или выполните `/rustematica reload`), выберите схему и нажмите **Add placement**. Схемы, сохранённые командой `/rustematica save-schema <name>`, записываются в эту же папку. При первом запуске данные из старых папок `%APPDATA%\rustematica\` и `%APPDATA%\horizon_schematic\` автоматически копируются в `%APPDATA%\rustematic\`, если новой папки ещё нет.
+
 ### Возможности
 
 - **Схемы Minecraft Java Edition 1.20–26.3**: поддерживаются все релизы: 1.20, 1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, 1.21.1, 1.21.2, 1.21.3, 1.21.4, 1.21.5, 1.21.6, 1.21.7, 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.1.1, 26.1.2, 26.2, 26.3. Переименованные блоки и изменившиеся свойства block state нормализуются автоматически при загрузке.
@@ -154,14 +162,14 @@ MIT — see [LICENSE](LICENSE).
 
 ### Установка
 
-1. Установите `rustematica.hmod` (в `dist/rustematica-1.0.1.hmod`) в папку `horizon-native-mods`.
+1. Установите `rustematica.hmod` (в `dist/rustematica-1.0.2.hmod`) в папку `horizon-native-mods`.
 2. Соберите и доверьте native-код через Horizon Launcher 0.2.0:
    ```sh
    horizon-launcher native-build --trust-native-code --version nightly-2026-12-20-c666da0 <путь-к-папке>
    ```
    (или `horizon-launcher native-build --trust-native-code` для установленных модов).
 3. Запустите Horizon (Minecraft 26.3, коммит Horizon `c666da0`).
-4. Положите схемы в `%APPDATA%\rustematica\schemas\`. Данные из старой папки `%APPDATA%\horizon_schematic\` переносятся автоматически при первом запуске.
+4. **Куда положить схемы:** скопируйте файлы `.litematic` / `.schem` в `%APPDATA%\rustematic\schemas\` (`C:\Users\<имя>\AppData\Roaming\rustematic\schemas\`), затем нажмите **Reload** на вкладке Schemas или выполните `/rustematica reload`. Данные из старых папок `%APPDATA%\rustematica\` и `%APPDATA%\horizon_schematic\` переносятся автоматически при первом запуске.
 
 Мод не выполняет сетевых запросов и не запускает внешние программы. Пакет `.hmod` не содержит таблиц игровых данных Minecraft/Mojang: значения block state по умолчанию, blockstate-файлы, геометрия моделей и текстуры читаются из запущенной игры и активных наборов ресурсов игрока.
 
@@ -173,14 +181,14 @@ MIT — see [LICENSE](LICENSE).
 cargo test
 ```
 
-Релизный пакет `.hmod`: `dist/rustematica-1.0.1.hmod` (состав: `horizon-mod.toml`, `icon.png`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `assets/**`, `src/**`).
+Релизный пакет `.hmod`: `dist/rustematica-1.0.2.hmod` (состав: `horizon-mod.toml`, `icon.png`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `assets/**`, `src/**`).
 
 ### Удаление
 
 1. Удалите `rustematica.hmod` из `horizon-native-mods` (или отключите мод в лаунчере).
 2. Уберите `mod.rustematica:true` из `horizon-mods.txt`.
 3. Снова запустите `horizon-launcher native-build --trust-native-code`.
-4. При желании удалите `%APPDATA%\rustematica\`.
+4. При желании удалите `%APPDATA%\rustematic\`.
 
 ### Горячие клавиши
 

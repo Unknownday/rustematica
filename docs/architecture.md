@@ -39,4 +39,4 @@ version_compat.rs  host-independent aliases + runtime default-state normalizatio
 
 - Hooks run on the game/render threads and synchronize through `Arc<Mutex<...>>` / `Arc<RwLock<...>>`.
 - `ModState` holds loaded schematics, placements (`RwLock<Placement>`), comparison cache, selection points, UI state and persistent storage handle.
-- Storage lives in `%APPDATA%\rustematica\` (`state.json`, `config.json`, `schemas/`, `schema_index.json`). Legacy `%APPDATA%\horizon_schematic\` data is copied once on first launch.
+- Storage lives in `%APPDATA%\rustematic\` (`state.json`, `config.json`, `schemas/`, `schema_index.json`); put `.litematic`/`.schem` files into `%APPDATA%\rustematic\schemas\`. Legacy `%APPDATA%\rustematica\` and `%APPDATA%\horizon_schematic\` data is copied once on first launch.
