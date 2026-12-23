@@ -33,6 +33,9 @@ pub struct Schematic {
     pub raw_root: Option<NbtNode>,
     /// `MinecraftDataVersion` из корня файла.
     pub data_version: i32,
+    /// Счётчик правок содержимого (инвалидирует производные кэши, например
+    /// пространственный индекс рендера).
+    pub revision: u64,
 }
 
 impl Schematic {
@@ -48,6 +51,7 @@ impl Schematic {
             block_entities: Vec::new(),
             raw_root: None,
             data_version: DEFAULT_DATA_VERSION,
+            revision: 0,
         }
     }
 
@@ -436,6 +440,7 @@ fn parse_root_compound(root: &NbtNode) -> Result<Schematic, ParseError> {
         block_entities,
         raw_root: Some(root.clone()),
         data_version,
+        revision: 0,
     };
     if schematic.metadata.block_count == 0 {
         schematic.metadata.block_count = schematic.total_block_count() as i64;

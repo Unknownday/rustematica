@@ -609,7 +609,7 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
                 }
             };
             if let Some(id) = crate::with_current_placement(state, |p| p.origin = pos) {
-                state.comparisons.remove(&id);
+                state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
                 say(
                     host,
@@ -649,7 +649,7 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
             }
             match result {
                 Some(id) => {
-                    state.comparisons.remove(&id);
+                    state.invalidate_comparison(id);
                     let _ = state.save_persistent_state();
                     let rot = state
                         .placement_clone(id)
@@ -678,7 +678,7 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
             });
             match result {
                 Some(id) => {
-                    state.comparisons.remove(&id);
+                    state.invalidate_comparison(id);
                     let _ = state.save_persistent_state();
                     let mirror = state
                         .placement_clone(id)
@@ -712,7 +712,7 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
             let new_mode: LayerMode = match mode_word.as_str() {
                 "up" => {
                     crate::with_current_placement(state, |p| crate::step_placement_layer(p, 1));
-                    state.comparisons.remove(&id);
+                    state.invalidate_comparison(id);
                     let _ = state.save_persistent_state();
                     let layer = state
                         .current_placement_clone()
@@ -726,7 +726,7 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
                 }
                 "down" => {
                     crate::with_current_placement(state, |p| crate::step_placement_layer(p, -1));
-                    state.comparisons.remove(&id);
+                    state.invalidate_comparison(id);
                     let _ = state.save_persistent_state();
                     let layer = state
                         .current_placement_clone()
@@ -796,7 +796,7 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
             };
             let normalized = crate::normalize_layer_mode(new_mode, max);
             crate::with_current_placement(state, |p| p.layer_mode = normalized.clone());
-            state.comparisons.remove(&id);
+            state.invalidate_comparison(id);
             let _ = state.save_persistent_state();
             say(host, state, format!("Layer mode: {}", layer_to_string(&normalized)));
         }

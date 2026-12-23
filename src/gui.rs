@@ -62,6 +62,10 @@ pub enum GuiAction {
     AddPlacement,
     /// Перечитать каталог схем.
     ReloadSchemas,
+    /// Open the system file dialog and import the selected schematic.
+    ImportSchema,
+    /// Open the schemas folder in the desktop file manager.
+    OpenSchemasFolder,
     /// Сделать размещение текущим.
     SelectPlacement(Uuid),
     /// Удалить текущее размещение.
@@ -447,6 +451,20 @@ fn build_schemas_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32,
         (48.0, "Reload".into(), GuiAction::ReloadSchemas, true, COL_BTN),
         (18.0, "v".into(), GuiAction::ScrollDown, n > visible, COL_BTN),
         (18.0, "^".into(), GuiAction::ScrollUp, n > visible, COL_BTN),
+        (
+            76.0,
+            "Open folder".into(),
+            GuiAction::OpenSchemasFolder,
+            true,
+            COL_BTN,
+        ),
+        (
+            58.0,
+            "Import...".into(),
+            GuiAction::ImportSchema,
+            true,
+            COL_BTN,
+        ),
     ]);
 
     if keys.is_empty() {
@@ -455,7 +473,7 @@ fn build_schemas_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32,
         lb.text(
             cx + 10.0,
             list_y + 22.0,
-            fit(&format!("Put .litematic/.schem files into: {}", dir), max_chars(w - 30.0)),
+            fit(&format!("Use Import... or put .litematic/.schem files into: {}", dir), max_chars(w - 30.0)),
             COL_MUTED,
         );
         lb.text(
@@ -1410,6 +1428,19 @@ mod tests {
         let cache = state.materials_cache.clone().unwrap();
         assert_eq!(cache.key, "s:beta");
         assert_eq!(cache.list.total_blocks(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schemas_tab_has_import_and_open_folder_buttons() {
+        let (mut state, dir) = state_with_two_schemas();
+        state.current_tab = 0;
+        let w = 426.0;
+        let h = 240.0;
+        for action in [GuiAction::ImportSchema, GuiAction::OpenSchemasFolder] {
+            let c = center_of_layout(&state, &action, w, h);
+            assert_eq!(hit_test_gui(&state, c, w, h), Some(action.clone()));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

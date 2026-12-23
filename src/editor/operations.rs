@@ -215,9 +215,10 @@ pub fn mirror_schematic(schematic: &mut Schematic, mirror: Mirror) -> Result<(),
     transform_schematic(schematic, SchematicTransform::new(Rotation::R0, mirror))
 }
 
-/// Обновить `metadata.block_count`.
+/// Обновить `metadata.block_count` и отметить содержимое схемы изменённым.
 pub fn refresh_metadata(schematic: &mut Schematic) {
     schematic.metadata.block_count = schematic.total_block_count() as i64;
+    schematic.revision = schematic.revision.wrapping_add(1);
 }
 
 /// Сохранить схему в файл `.litematic` (атомарно через временный файл).

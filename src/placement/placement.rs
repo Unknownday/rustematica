@@ -400,33 +400,147 @@ impl Placement {
         self.passes_layer_filter(self.layer_of_world_y(wy))
     }
 
+    /// Допустимый диапазон Y-координат схемы (включительно) для текущего
+    /// фильтра слоёв. `min_schematic_y` — нижняя граница схемы.
+    pub fn schematic_y_range(
+        &self,
+        player_world_y: Option<i32>,
+        min_schematic_y: i32,
+    ) -> (i32, i32) {
+        match &self.layer_mode {
+            LayerMode::Single { layer } => {
+                let y = min_schematic_y.saturating_add(*layer);
+                (y, y)
+            }
+            LayerMode::Range {
+                min_layer,
+                max_layer,
+            } => {
+                let (lo, hi) = if min_layer <= max_layer {
+                    (*min_layer, *max_layer)
+                } else {
+                    (*max_layer, *min_layer)
+                };
+                (
+                    min_schematic_y.saturating_add(lo),
+                    min_schematic_y.saturating_add(hi),
+                )
+            }
+            LayerMode::AllAbove { min_layer } => (
+                min_schematic_y.saturating_add(*min_layer),
+                i32::MAX,
+            ),
+            LayerMode::AllBelow { max_layer } => (
+                i32::MIN,
+                min_schematic_y.saturating_add(*max_layer),
+            ),
+            LayerMode::PlayerLayer => match player_world_y {
+                Some(py) => {
+                    let y = py.saturating_sub(self.origin.y);
+                    (y, y)
+                }
+                None => (i32::MIN, i32::MAX),
+            },
+            LayerMode::All => (i32::MIN, i32::MAX),
+        }
+    }
+
     /// Итератор по не воздушным блокам размещения с учётом слоёв и видимости.
     pub fn iter_blocks(&self, player_world_y: Option<i32>) -> PlacementBlockIter<'_> {
-        PlacementBlockIter {
-            placement: self,
-            player_world_y,
-            region_index: 0,
-            index: 0,
-        }
+        PlacementBlockIter::new(self, player_world_y, false)
+    }
+
+    /// Итератор по всем не воздушным блокам размещения без фильтра слоёв
+    /// (используется для построения пространственного кэша рендера).
+    pub fn iter_blocks_unfiltered(&self) -> PlacementBlockIter<'_> {
+        PlacementBlockIter::new(self, None, true)
     }
 }
 
 /// Итератор по видимым не воздушным блокам размещения.
 pub struct PlacementBlockIter<'a> {
     placement: &'a Placement,
-    player_world_y: Option<i32>,
     region_index: usize,
     index: usize,
+    origin: LocalBlockPos,
+    transform: SchematicTransform,
+    min_schematic_y: i32,
+    layer_min_sy: i32,
+    layer_max_sy: i32,
+    ignore_layers: bool,
+    identity_transform: bool,
 }
 
-impl<'a> Iterator for PlacementBlockIter<'a> {
-    type Item = PlacementBlock<'a>;
+impl<'a> PlacementBlockIter<'a> {
+    fn new(placement: &'a Placement, player_world_y: Option<i32>, ignore_layers: bool) -> Self {
+        let min_schematic_y = placement
+            .schematic
+            .bounds()
+            .map(|b| b.1)
+            .unwrap_or(0);
+        let (layer_min_sy, layer_max_sy) = if ignore_layers {
+            (i32::MIN, i32::MAX)
+        } else {
+            placement.schematic_y_range(player_world_y, min_schematic_y)
+        };
+        let transform = placement.transform();
+        let identity_transform =
+            transform.rotation == Rotation::R0 && transform.mirror == Mirror::None;
+        Self {
+            placement,
+            region_index: 0,
+            index: 0,
+            origin: placement.origin,
+            transform,
+            min_schematic_y,
+            layer_min_sy,
+            layer_max_sy,
+            ignore_layers,
+            identity_transform,
+        }
+    }
+}
 
-    fn next(&mut self) -> Option<Self::Item> {
+/// Результат одного шага итератора блоков с бюджетом по сырым клеткам.
+pub enum BlockIterStep<'a> {
+    /// Очередной не воздушный видимый блок.
+    Block(PlacementBlock<'a>),
+    /// Бюджет клеток исчерпан; курсор сохранён, можно продолжить позже.
+    Pending,
+    /// Все регионы пройдены.
+    Done,
+}
+
+impl<'a> PlacementBlockIter<'a> {
+    /// Текущий курсор `(region_index, cell_index)` для возобновления обхода.
+    pub fn cursor(&self) -> (usize, usize) {
+        (self.region_index, self.index)
+    }
+
+    /// Создать итератор, продолжающий обход с сохранённого курсора.
+    pub fn from_cursor(
+        placement: &'a Placement,
+        player_world_y: Option<i32>,
+        region_index: usize,
+        index: usize,
+    ) -> Self {
+        let mut iter = Self::new(placement, player_world_y, false);
+        iter.region_index = region_index;
+        iter.index = index;
+        iter
+    }
+
+    /// Шаг обхода с бюджетом по числу просмотренных клеток региона (включая
+    /// воздух и отфильтрованные слои). Позволяет сканировать огромные схемы
+    /// порциями, не зависая на разреженных регионах.
+    pub fn step_budgeted(&mut self, budget: &mut usize) -> BlockIterStep<'a> {
         let regions = &self.placement.schematic.regions;
         loop {
             if self.region_index >= regions.len() {
-                return None;
+                return BlockIterStep::Done;
+            }
+            if *budget == 0 {
+                return BlockIterStep::Pending;
             }
             let region = &regions[self.region_index];
             let volume = region.volume();
@@ -437,6 +551,7 @@ impl<'a> Iterator for PlacementBlockIter<'a> {
             }
             let index = self.index;
             self.index += 1;
+            *budget = budget.saturating_sub(1);
             let id = if region.palette.len() <= 1 {
                 0
             } else {
@@ -459,17 +574,37 @@ impl<'a> Iterator for PlacementBlockIter<'a> {
             let sx = region.position.x + lx;
             let sy = region.position.y + ly;
             let sz = region.position.z + lz;
-            let layer = self.placement.layer_of_schematic_y(sy);
-            if !self.placement.layer_matches(layer, self.player_world_y) {
+            if !self.ignore_layers && (sy < self.layer_min_sy || sy > self.layer_max_sy) {
                 continue;
             }
-            let (wx, wy, wz) = self.placement.schematic_to_world(sx, sy, sz);
-            return Some(PlacementBlock {
+            let (tx, ty, tz) = if self.identity_transform {
+                (sx, sy, sz)
+            } else {
+                let t = self.transform.transform(LocalBlockPos::new(sx, sy, sz));
+                (t.x, t.y, t.z)
+            };
+            let wx = self.origin.x.saturating_add(tx);
+            let wy = self.origin.y.saturating_add(ty);
+            let wz = self.origin.z.saturating_add(tz);
+            let layer = sy - self.min_schematic_y;
+            return BlockIterStep::Block(PlacementBlock {
                 world: LocalBlockPos::new(wx, wy, wz),
                 schematic: LocalBlockPos::new(sx, sy, sz),
                 layer,
                 entry,
             });
+        }
+    }
+}
+
+impl<'a> Iterator for PlacementBlockIter<'a> {
+    type Item = PlacementBlock<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut budget = usize::MAX;
+        match self.step_budgeted(&mut budget) {
+            BlockIterStep::Block(block) => Some(block),
+            BlockIterStep::Pending | BlockIterStep::Done => None,
         }
     }
 }

@@ -21,6 +21,8 @@ pub struct RegionInfo {
     pub blocks: Vec<i64>,
     /// Количество не воздушных блоков в регионе.
     pub block_count: usize,
+    /// Счётчик правок содержимого региона (инвалидирует производные кэши).
+    pub revision: u64,
 }
 
 /// Минимальное число бит на запись в Litematica: 1 для палитры из одного элемента,
@@ -123,6 +125,7 @@ impl RegionInfo {
             palette,
             blocks,
             block_count,
+            revision: 0,
         }
     }
 
@@ -173,6 +176,7 @@ impl RegionInfo {
             palette,
             blocks,
             block_count: 0,
+            revision: 0,
         };
         region.recount_blocks();
         Ok(region)
@@ -222,6 +226,7 @@ impl RegionInfo {
             palette,
             blocks,
             block_count: 0,
+            revision: 0,
         };
         region.recount_blocks();
         Ok(region)
@@ -241,6 +246,7 @@ impl RegionInfo {
 
     /// Пересчитать количество не воздушных блоков.
     pub fn recount_blocks(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         let volume = self.volume();
         let bits = self.bits();
         let palette = &self.palette;
@@ -331,11 +337,13 @@ impl RegionInfo {
             (false, true) => self.block_count = self.block_count.saturating_sub(1),
             _ => {}
         }
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
     /// Добавить запись в палитру региона, при необходимости перепаковать BlockStates.
     pub fn add_palette_entry(&mut self, entry: PaletteEntry) -> u32 {
+        self.revision = self.revision.wrapping_add(1);
         let old_bits = self.bits();
         let idx = self.palette.add(entry);
         let new_bits = self.bits();

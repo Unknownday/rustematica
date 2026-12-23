@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 use uuid::Uuid;
 
 use crate::compare::report::ComparisonReport;
-use crate::compare::scan::ScannedCell;
+use crate::compare::scan::{ScanProgress, ScannedCell};
 use crate::config::ConfigState;
 use crate::editor::history::History;
 use crate::interaction::easy_place::EasyPlaceState;
@@ -33,6 +33,8 @@ pub struct ComparisonCache {
     pub cells: Vec<ScannedCell>,
     /// Размерность на момент проверки.
     pub dimension: String,
+    /// Fingerprint of cell statuses; stable across identical rescans.
+    pub fingerprint: u64,
 }
 
 /// Кэш списка материалов для GUI (пересчитывается при смене источника).
@@ -169,6 +171,10 @@ pub struct ModState {
     pub status_message: Option<String>,
     /// Счётчик тиков для фонового обновления проверки мира.
     pub verify_tick_counter: i32,
+    /// Активное пошаговое сканирование авто-проверки (не блокирует тик).
+    pub auto_verify_progress: Option<ScanProgress>,
+    /// Очередь размещений на пошаговую авто-проверку.
+    pub auto_verify_queue: Vec<Uuid>,
     /// Кэш списка материалов для вкладки Materials.
     pub materials_cache: Option<MaterialCache>,
     /// Предыдущее состояние удержания зарегистрированных клавиш (для edge-trigger).
@@ -315,6 +321,8 @@ impl ModState {
             ui_scroll: [0; 6],
             status_message: None,
             verify_tick_counter: 0,
+            auto_verify_progress: None,
+            auto_verify_queue: Vec::new(),
             materials_cache: None,
             hotkey_was_down: vec![false; crate::keybinds::HOTKEYS.len()],
         }
@@ -551,7 +559,7 @@ impl ModState {
                             p.schematic = arc.clone();
                         })
                     {
-                        self.comparisons.remove(placement_id);
+                        self.invalidate_comparison(*placement_id);
                     }
                 }
                 if self.selected_schema.as_deref() == Some(old_key.as_str()) {
@@ -721,6 +729,7 @@ impl ModState {
         if let Some(i) = idx {
             self.placements.remove(i);
             self.comparisons.remove(&id);
+            self.cancel_auto_verify(Some(id));
             if self.current_placement == Some(id) {
                 self.current_placement = self.placements.first().and_then(|p| p.read().ok().map(|p| p.id));
             }
@@ -735,8 +744,36 @@ impl ModState {
     pub fn clear_placements(&mut self) {
         self.placements.clear();
         self.comparisons.clear();
+        self.auto_verify_progress = None;
+        self.auto_verify_queue.clear();
         self.current_placement = None;
         self.state_dirty = true;
+    }
+
+    /// Сбросить кэш сравнения размещения и отменить его авто-проверку.
+    pub fn invalidate_comparison(&mut self, id: Uuid) {
+        self.comparisons.remove(&id);
+        self.cancel_auto_verify(Some(id));
+    }
+
+    /// Отменить отложенную/активную авто-проверку размещения (`None` — всех).
+    pub fn cancel_auto_verify(&mut self, id: Option<Uuid>) {
+        match id {
+            Some(id) => {
+                if self
+                    .auto_verify_progress
+                    .as_ref()
+                    .is_some_and(|p| p.placement_id() == id)
+                {
+                    self.auto_verify_progress = None;
+                }
+                self.auto_verify_queue.retain(|queued| *queued != id);
+            }
+            None => {
+                self.auto_verify_progress = None;
+                self.auto_verify_queue.clear();
+            }
+        }
     }
 
     /// ID всех размещений в порядке добавления.
@@ -821,6 +858,8 @@ impl ModState {
         self.in_world = false;
         self.placements.clear();
         self.comparisons.clear();
+        self.auto_verify_progress = None;
+        self.auto_verify_queue.clear();
         self.current_placement = None;
         self.background_progress = None;
         self.easy_place = EasyPlaceState::default();
@@ -873,6 +912,8 @@ impl ModState {
         let state = self.storage.load_state();
         self.placements.clear();
         self.comparisons.clear();
+        self.auto_verify_progress = None;
+        self.auto_verify_queue.clear();
         self.materials_cache = None;
         self.current_placement = None;
         self.selected_schema = None;
