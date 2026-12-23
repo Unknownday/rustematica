@@ -461,7 +461,7 @@ fn build_schemas_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32,
         lb.text(
             cx + 10.0,
             list_y + 40.0,
-            "Then press Reload (or reopen the screen).",
+            "Files are picked up automatically (~2s); Reload forces refresh.",
             COL_MUTED,
         );
     } else {
@@ -1080,7 +1080,7 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
     lb.text(
         cx + 8.0,
         cy + 157.0,
-        "Settings and placement changes are saved automatically.",
+        "Auto-refresh: schemas folder every ~2s (Reload forces immediate).",
         COL_MUTED,
     );
 }

@@ -1,6 +1,6 @@
 //! Глобальное состояние мода.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use uuid::Uuid;
@@ -46,6 +46,75 @@ pub struct MaterialCache {
     pub list: MaterialList,
 }
 
+/// Отпечаток файла схемы (размер + время изменения) для авто-обновления.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaFileStamp {
+    /// Размер файла в байтах.
+    pub size: u64,
+    /// Время последнего изменения.
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// Итог синхронизации каталога схем с кэшем.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SchemaSyncSummary {
+    /// Новые файлы, загруженные в кэш.
+    pub added: Vec<String>,
+    /// Изменённые файлы, перечитанные в кэш.
+    pub updated: Vec<String>,
+    /// Удалённые файлы, выгруженные из кэша.
+    pub removed: Vec<String>,
+    /// Ошибки чтения/разбора (файл, текст ошибки).
+    pub failed: Vec<(String, String)>,
+    /// Сколько размещений удалено вместе с исчезнувшими схемами.
+    pub removed_placements: usize,
+    /// Текущее количество загруженных схем.
+    pub total: usize,
+}
+
+impl SchemaSyncSummary {
+    /// Были ли изменения или ошибки при синхронизации.
+    pub fn changed(&self) -> bool {
+        !self.added.is_empty()
+            || !self.updated.is_empty()
+            || !self.removed.is_empty()
+            || !self.failed.is_empty()
+            || self.removed_placements > 0
+    }
+
+    /// Короткое описание изменений для статус-бара.
+    pub fn status_line(&self) -> Option<String> {
+        if !self.changed() {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if !self.added.is_empty() {
+            parts.push(format!("+{} added", self.added.len()));
+        }
+        if !self.updated.is_empty() {
+            parts.push(format!("~{} updated", self.updated.len()));
+        }
+        if !self.removed.is_empty() {
+            parts.push(format!("-{} removed", self.removed.len()));
+        }
+        if self.removed_placements > 0 {
+            parts.push(format!(
+                "{} placement(s) removed",
+                self.removed_placements
+            ));
+        }
+        if !self.failed.is_empty() {
+            parts.push(format!("{} failed", self.failed.len()));
+        }
+        let mut message = format!("Schemas: {}", parts.join(", "));
+        if let Some((file, error)) = self.failed.first() {
+            let detail = error.lines().next().unwrap_or(error);
+            message.push_str(&format!(" — {file}: {detail}"));
+        }
+        Some(message)
+    }
+}
+
 /// Глобальное состояние мода.
 pub struct ModState {
     /// Конфигурация.
@@ -70,6 +139,10 @@ pub struct ModState {
     pub storage: FileStorage,
     /// Индекс схем.
     pub schema_index: SchemaIndex,
+    /// Отпечатки файлов схем, загруженных из `schemas/` (для авто-обновления).
+    pub schema_file_stamps: BTreeMap<String, SchemaFileStamp>,
+    /// Счётчик тиков авто-обновления схем из папки.
+    pub schema_refresh_tick_counter: i32,
     /// Индикатор загружен в мир.
     pub in_world: bool,
     /// Текущая размерность клиента.
@@ -131,6 +204,21 @@ pub fn normalize_schema_key(name: &str) -> String {
         .or_else(|| lower.strip_suffix(".schematic"))
         .unwrap_or(&lower);
     stripped.to_string()
+}
+
+/// Активный (первый по порядку) файл для каждой группы схем с одинаковым
+/// нормализованным именем.
+fn schema_group_winners(
+    files: &BTreeMap<String, SchemaFileStamp>,
+) -> BTreeMap<String, (String, SchemaFileStamp)> {
+    let mut winners: BTreeMap<String, (String, SchemaFileStamp)> = BTreeMap::new();
+    for (file, stamp) in files {
+        let norm = normalize_schema_key(file);
+        winners
+            .entry(norm)
+            .or_insert_with(|| (file.clone(), stamp.clone()));
+    }
+    winners
 }
 
 /// Ключ схемы для отображения (без расширения).
@@ -212,6 +300,8 @@ impl ModState {
             world_id: None,
             storage,
             schema_index,
+            schema_file_stamps: BTreeMap::new(),
+            schema_refresh_tick_counter: 0,
             in_world: false,
             dimension: "minecraft:overworld".to_string(),
             background_progress: None,
@@ -237,6 +327,8 @@ impl ModState {
             self.config.set(config);
         }
         self.schema_index = self.storage.load_index();
+        self.schema_file_stamps.clear();
+        self.schema_refresh_tick_counter = 0;
     }
 
     /// Загрузить схему из байтов и положить в кэш.
@@ -347,6 +439,239 @@ impl ModState {
         }
         self.schema_index = SchemaIndex { entries };
         let _ = self.storage.save_index(&self.schema_index);
+    }
+
+    /// Снять текущие отпечатки `.litematic`/`.schem` из каталога `schemas/`.
+    pub fn schema_file_snapshot(&self) -> BTreeMap<String, SchemaFileStamp> {
+        let mut snapshot = BTreeMap::new();
+        for file in self.storage.list_schema_files() {
+            let path = self.storage.schemas_dir().join(&file);
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            snapshot.insert(
+                file,
+                SchemaFileStamp {
+                    size: meta.len(),
+                    modified: meta.modified().ok(),
+                },
+            );
+        }
+        snapshot
+    }
+
+    /// Ключи схем в кэше для каждого размещения (до перезагрузки файлов).
+    fn placement_schema_cache_keys(&self) -> Vec<(Uuid, Option<String>)> {
+        self.placements
+            .iter()
+            .filter_map(|p| {
+                let guard = p.read().ok()?;
+                let key = self
+                    .schemas
+                    .iter()
+                    .find(|(_, schema)| Arc::ptr_eq(schema, &guard.schematic))
+                    .map(|(key, _)| key.clone());
+                Some((guard.id, key))
+            })
+            .collect()
+    }
+
+    /// Синхронизировать кэш схем с каталогом `schemas/`.
+    ///
+    /// При `force = false` перечитываются только новые/изменённые файлы
+    /// (сравнение по размеру и времени изменения), а исчезнувшие файлы
+    /// выгружаются вместе со своими размещениями. При `force = true`
+    /// перечитываются все файлы (ручной Reload / старт клиента).
+    /// Размещения, ссылавшиеся на перечитанную схему, автоматически получают
+    /// новый Arc схемы, а кэш сравнения для них сбрасывается.
+    pub fn sync_schemas_from_folder(
+        &mut self,
+        host: Option<&dyn mod_api::ClientHost>,
+        force: bool,
+    ) -> SchemaSyncSummary {
+        let current = self.schema_file_snapshot();
+        let mut summary = SchemaSyncSummary {
+            total: self.schemas.len(),
+            ..Default::default()
+        };
+        if !force && current == self.schema_file_stamps {
+            return summary;
+        }
+
+        let placement_keys = self.placement_schema_cache_keys();
+        let old_winners = schema_group_winners(&self.schema_file_stamps);
+        let current_winners = schema_group_winners(&current);
+        let mut changed = false;
+
+        // В кэше одна схема на нормализованное имя. Если в папке одновременно
+        // лежат файлы с совпадающими именами (например, `.litematic` и `.schem`
+        // или отличающиеся регистром), активным считается первый по порядку.
+        // При его удалении/переименовании автоматически подхватывается следующий.
+        for (norm, (file, stamp)) in &current_winners {
+            let needs_reload = force
+                || old_winners
+                    .get(norm)
+                    .map(|(old_file, old_stamp)| old_file != file || old_stamp != stamp)
+                    .unwrap_or(true);
+            if !needs_reload {
+                continue;
+            }
+            let path = self.storage.schemas_dir().join(file);
+            let data = match std::fs::read(&path) {
+                Ok(data) => data,
+                Err(error) => {
+                    summary.failed.push((file.clone(), error.to_string()));
+                    continue;
+                }
+            };
+            let mut schematic = match crate::schematic::litematic::load_schematic(&data) {
+                Ok(schematic) => schematic,
+                Err(error) => {
+                    summary.failed.push((file.clone(), error.to_string()));
+                    continue;
+                }
+            };
+            let key = schema_display_key(file);
+            if schematic.metadata.name.trim().is_empty() {
+                schematic.metadata.name = key.clone();
+            }
+            if let Some(host) = host {
+                crate::version_compat::normalize_schematic_with_host(&mut schematic, host);
+            }
+            let arc = Arc::new(schematic);
+
+            let old_key = self
+                .find_schema_key(file)
+                .filter(|old_key| self.schemas.contains_key(old_key));
+            let was_update = old_key.is_some();
+            if let Some(old_key) = old_key {
+                for (placement_id, placement_key) in &placement_keys {
+                    if placement_key.as_deref() == Some(old_key.as_str())
+                        && self.update_placement(*placement_id, |p| {
+                            p.schematic = arc.clone();
+                        })
+                    {
+                        self.comparisons.remove(placement_id);
+                    }
+                }
+                if self.selected_schema.as_deref() == Some(old_key.as_str()) {
+                    self.selected_schema = Some(key.clone());
+                }
+                self.schemas.remove(&old_key);
+            }
+            self.schemas.insert(key, arc);
+            if was_update {
+                summary.updated.push(file.clone());
+            } else {
+                summary.added.push(file.clone());
+            }
+            changed = true;
+        }
+
+        // Группы, полностью исчезнувшие из папки: выгружаем схему и её размещения.
+        // Если у группы остался другой файл, выше он уже был перечитан как новый
+        // активный победитель (или сохранён старый кэш при ошибке разбора).
+        for (norm, (file, _stamp)) in &old_winners {
+            if current_winners.contains_key(norm) {
+                continue;
+            }
+            let Some(old_key) = self
+                .find_schema_key(file)
+                .filter(|old_key| self.schemas.contains_key(old_key))
+            else {
+                continue;
+            };
+            self.schemas.remove(&old_key);
+            if self.selected_schema.as_deref() == Some(old_key.as_str()) {
+                self.selected_schema = None;
+            }
+            let remove_ids: Vec<Uuid> = placement_keys
+                .iter()
+                .filter_map(|(placement_id, placement_key)| {
+                    (placement_key.as_deref() == Some(old_key.as_str()))
+                        .then_some(*placement_id)
+                })
+                .collect();
+            for placement_id in remove_ids {
+                if self.remove_placement(placement_id) {
+                    summary.removed_placements += 1;
+                }
+            }
+            summary.removed.push(file.clone());
+            changed = true;
+        }
+
+        // При полном Reload убираем из кэша схемы, которых уже нет в папке
+        // (например, загруженные в обход индекса файлов).
+        if force {
+            let current_norm_keys: BTreeSet<String> = current_winners.keys().cloned().collect();
+            let orphan_keys: Vec<String> = self
+                .schemas
+                .keys()
+                .filter(|key| !current_norm_keys.contains(&normalize_schema_key(key)))
+                .cloned()
+                .collect();
+            for old_key in orphan_keys {
+                self.schemas.remove(&old_key);
+                if self.selected_schema.as_deref() == Some(old_key.as_str()) {
+                    self.selected_schema = None;
+                }
+                let remove_ids: Vec<Uuid> = placement_keys
+                    .iter()
+                    .filter_map(|(placement_id, placement_key)| {
+                        (placement_key.as_deref() == Some(old_key.as_str()))
+                            .then_some(*placement_id)
+                    })
+                    .collect();
+                for placement_id in remove_ids {
+                    if self.remove_placement(placement_id) {
+                        summary.removed_placements += 1;
+                    }
+                }
+                changed = true;
+            }
+        }
+
+        self.schema_file_stamps = current.clone();
+
+        let mut entries = Vec::with_capacity(current.len());
+        for (file, stamp) in &current {
+            let key = schema_display_key(file);
+            let modified = stamp
+                .modified
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs() as i64)
+                .unwrap_or(0);
+            let (name, dimensions, valid) = match self.schemas.get(&key) {
+                Some(schema) => (
+                    schema.metadata.display_name(),
+                    schema
+                        .size()
+                        .map(|(x, y, z)| format!("{x}x{y}x{z}"))
+                        .unwrap_or_else(|| "0x0x0".into()),
+                    schema.is_valid(),
+                ),
+                None => (key.clone(), String::new(), false),
+            };
+            entries.push(SchemaIndexEntry {
+                path: file.clone(),
+                name,
+                size: stamp.size,
+                modified,
+                dimensions,
+                valid,
+            });
+        }
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        self.schema_index = SchemaIndex { entries };
+        let _ = self.storage.save_index(&self.schema_index);
+
+        if changed {
+            self.materials_cache = None;
+            self.state_dirty = true;
+        }
+        summary.total = self.schemas.len();
+        summary
     }
 
     /// Выбрать схему в GUI по имени/ключу.
@@ -926,6 +1251,163 @@ mod tests {
             b"data"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn auto_sync_adds_updates_and_removes_schematics() {
+        let dir = temp_dir("auto_sync");
+        let mut state = ModState::new();
+        state.set_storage(dir.clone());
+        state.dimension = "minecraft:overworld".into();
+
+        let bytes = sample_schematic().to_litematic().unwrap();
+        assert!(state.storage.write_schema_file("house.litematic", &bytes));
+
+        let added = state.sync_schemas_from_folder(None, false);
+        assert_eq!(added.added, vec!["house.litematic".to_string()]);
+        assert!(added.updated.is_empty());
+        assert!(added.removed.is_empty());
+        assert!(state.schemas.contains_key("house"));
+        let first_arc = state.schemas.get("house").unwrap().clone();
+
+        // Без изменений файл повторно не перечитывается.
+        let unchanged = state.sync_schemas_from_folder(None, false);
+        assert!(!unchanged.changed());
+        assert!(Arc::ptr_eq(&first_arc, state.schemas.get("house").unwrap()));
+
+        assert!(state.select_schema("house"));
+        let placement_id = state
+            .add_placement("house", LocalBlockPos::new(2, 64, -3))
+            .unwrap();
+        state.materials_cache = Some(MaterialCache {
+            key: format!("p:{placement_id}"),
+            source_label: "test".into(),
+            list: MaterialList::new(),
+        });
+
+        // Заменяем файл схемой большего размера.
+        let mut bigger = sample_schematic();
+        bigger.metadata.name = "Bigger".into();
+        let mut palette = Palette::new();
+        palette.add(PaletteEntry::new("minecraft:air".into(), vec![]));
+        palette.add(PaletteEntry::new("minecraft:stone".into(), vec![]));
+        palette.add(PaletteEntry::new("minecraft:oak_planks".into(), vec![]));
+        bigger.regions.push(
+            RegionInfo::from_ids(
+                "Extra".into(),
+                LocalBlockPos::new(4, 0, 0),
+                LocalBlockPos::new(3, 1, 1),
+                palette,
+                &[2, 2, 1],
+            )
+            .unwrap(),
+        );
+        bigger.metadata.block_count = bigger.total_block_count() as i64;
+        assert!(bigger.total_block_count() > first_arc.total_block_count());
+        let bigger_bytes = bigger.to_litematic().unwrap();
+        assert!(state.storage.write_schema_file("house.litematic", &bigger_bytes));
+
+        let updated = state.sync_schemas_from_folder(None, false);
+        assert_eq!(updated.updated, vec!["house.litematic".to_string()]);
+        assert!(updated.added.is_empty());
+        assert!(updated.failed.is_empty());
+        assert_eq!(state.selected_schema.as_deref(), Some("house"));
+        assert!(state.materials_cache.is_none());
+        let new_arc = state.schemas.get("house").unwrap().clone();
+        assert!(!Arc::ptr_eq(&first_arc, &new_arc));
+        assert_eq!(new_arc.total_block_count(), bigger.total_block_count());
+        let placement = state.placement_clone(placement_id).unwrap();
+        assert!(Arc::ptr_eq(&placement.schematic, &new_arc));
+        assert_eq!(placement.origin, LocalBlockPos::new(2, 64, -3));
+
+        // Удаляем файл: схема и её размещение выгружаются.
+        std::fs::remove_file(state.storage.schema_path("house.litematic").unwrap()).unwrap();
+        let removed = state.sync_schemas_from_folder(None, false);
+        assert_eq!(removed.removed, vec!["house.litematic".to_string()]);
+        assert_eq!(removed.removed_placements, 1);
+        assert!(!state.schemas.contains_key("house"));
+        assert!(state.placements.is_empty());
+        assert_eq!(state.selected_schema, None);
+        assert!(removed.changed());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_sync_falls_back_to_remaining_duplicate_schema_file() {
+        let dir = temp_dir("auto_sync_duplicate");
+        let mut state = ModState::new();
+        state.set_storage(dir.clone());
+        state.dimension = "minecraft:overworld".into();
+
+        let first = sample_schematic();
+        let first_bytes = first.to_litematic().unwrap();
+        assert!(state.storage.write_schema_file("house.litematic", &first_bytes));
+        let added = state.sync_schemas_from_folder(None, false);
+        assert_eq!(added.added, vec!["house.litematic".to_string()]);
+        let first_arc = state.schemas.get("house").unwrap().clone();
+        assert_eq!(first_arc.metadata.name, "House");
+
+        assert!(state.select_schema("house"));
+        let placement_id = state
+            .add_placement("house", LocalBlockPos::new(1, 64, 1))
+            .unwrap();
+
+        // Второй файл с тем же именем, но другим расширением не вытесняет
+        // активный файл и не считается обновлением схемы.
+        let mut second = sample_schematic();
+        second.metadata.name = "Second".into();
+        let second_bytes = second.to_litematic().unwrap();
+        assert!(state.storage.write_schema_file("house.schem", &second_bytes));
+        let collided = state.sync_schemas_from_folder(None, false);
+        assert!(!collided.changed());
+        assert!(Arc::ptr_eq(&first_arc, state.schemas.get("house").unwrap()));
+
+        // Удаление активного файла переключает кэш и размещения на оставшийся.
+        std::fs::remove_file(state.storage.schema_path("house.litematic").unwrap()).unwrap();
+        let switched = state.sync_schemas_from_folder(None, false);
+        assert_eq!(switched.updated, vec!["house.schem".to_string()]);
+        assert!(switched.removed.is_empty());
+        let second_arc = state.schemas.get("house").unwrap().clone();
+        assert_eq!(second_arc.metadata.name, "Second");
+        assert!(!Arc::ptr_eq(&first_arc, &second_arc));
+        assert_eq!(state.selected_schema.as_deref(), Some("house"));
+        let placement = state.placement_clone(placement_id).unwrap();
+        assert!(Arc::ptr_eq(&placement.schematic, &second_arc));
+
+        // Удаление последнего файла выгружает схему и её размещение.
+        std::fs::remove_file(state.storage.schema_path("house.schem").unwrap()).unwrap();
+        let removed = state.sync_schemas_from_folder(None, false);
+        assert_eq!(removed.removed, vec!["house.schem".to_string()]);
+        assert_eq!(removed.removed_placements, 1);
+        assert!(!state.schemas.contains_key("house"));
+        assert!(state.placements.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_sync_keeps_previous_schema_when_update_is_invalid() {
+        let dir = temp_dir("auto_sync_invalid");
+        let mut state = ModState::new();
+        state.set_storage(dir.clone());
+        let bytes = sample_schematic().to_litematic().unwrap();
+        assert!(state.storage.write_schema_file("house.litematic", &bytes));
+        let added = state.sync_schemas_from_folder(None, false);
+        assert_eq!(added.added.len(), 1);
+        let original_arc = state.schemas.get("house").unwrap().clone();
+
+        assert!(state.storage.write_schema_file("house.litematic", b"not a schematic"));
+        let failed = state.sync_schemas_from_folder(None, false);
+        assert!(failed.updated.is_empty());
+        assert_eq!(failed.failed.len(), 1);
+        assert_eq!(failed.failed[0].0, "house.litematic");
+        assert!(state.schemas.contains_key("house"));
+        assert!(Arc::ptr_eq(&original_arc, state.schemas.get("house").unwrap()));
+
+        // Ошибка не повторяется каждые 2 секунды до следующего изменения файла.
+        let stable = state.sync_schemas_from_folder(None, false);
+        assert!(!stable.changed());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

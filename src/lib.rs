@@ -59,6 +59,8 @@ const MOD_ID: &str = "rustematica";
 const GHOST_VIEW_DISTANCE: f64 = 96.0;
 /// Интервал авто-проверки мира в тиках (около 2 секунд).
 const AUTO_VERIFY_TICKS: i32 = 40;
+/// Интервал авто-обновления схем из папки `schemas/` в тиках (около 2 секунд).
+const AUTO_SCHEMA_REFRESH_TICKS: i32 = 40;
 /// Шаг изменения прозрачности.
 const OPACITY_STEP: i32 = 15;
 
@@ -197,47 +199,66 @@ fn player_world_y(host: &dyn mod_api::ClientHost) -> Option<i32> {
     player_position(host).map(|p| p[1].floor() as i32)
 }
 
-/// Перечитать каталог схем и загрузить все `.litematic`/`.schem` в кэш.
-/// Пишет краткий отчёт в `<storage>/debug.log` для диагностики.
-fn load_all_schemas(state: &mut ModState) {
-    state.refresh_schema_index();
-    let files: Vec<String> = state
-        .schema_index
-        .entries
-        .iter()
-        .map(|e| e.path.clone())
-        .collect();
-
+/// Записать краткий отчёт о схемах в `<storage>/debug.log` для диагностики.
+fn write_schema_debug_log(state: &ModState, summary: &crate::state::SchemaSyncSummary) {
     let mut log = String::new();
     log.push_str(&format!(
         "schemas_dir: {}\n",
         state.storage.schemas_dir().display()
     ));
-    log.push_str(&format!("index entries: {}\n", files.len()));
-
-    for file in &files {
-        match state.load_schematic_named(file) {
-            Ok((key, schema)) => log.push_str(&format!(
-                "OK {} -> key={} regions={} blocks={}\n",
-                file,
+    log.push_str(&format!("index entries: {}\n", state.schema_index.entries.len()));
+    let mut keys: Vec<&String> = state.schemas.keys().collect();
+    keys.sort();
+    for key in keys {
+        if let Some(schema) = state.schemas.get(key) {
+            log.push_str(&format!(
+                "OK {} -> regions={} blocks={}\n",
                 key,
                 schema.region_count(),
                 schema.total_block_count()
-            )),
-            Err(e) => log.push_str(&format!("ERR {} -> {}\n", file, e)),
+            ));
         }
     }
+    for (file, error) in &summary.failed {
+        log.push_str(&format!("ERR {} -> {}\n", file, error));
+    }
     log.push_str(&format!("loaded in cache: {}\n", state.schemas.len()));
-
-    let log_path = state.storage.base_dir.join("debug.log");
-    let _ = std::fs::write(&log_path, log);
+    let path = state.storage.base_dir.join("debug.log");
+    let _ = std::fs::write(path, log);
 }
 
-/// Load schematics from storage and normalize their palette states against the
-/// running game's block metadata.
-fn load_all_schemas_with_host(host: &dyn mod_api::ClientHost, state: &mut ModState) {
-    load_all_schemas(state);
-    state.normalize_schemas_with_host(host);
+/// Перечитать каталог схем и догрузить новые/изменённые `.litematic`/`.schem`
+/// в кэш (без принудительного перечитывания неизменённых файлов).
+fn load_all_schemas(state: &mut ModState) -> crate::state::SchemaSyncSummary {
+    let summary = state.sync_schemas_from_folder(None, false);
+    if summary.changed() {
+        write_schema_debug_log(state, &summary);
+    }
+    summary
+}
+
+/// Полностью перечитать схемы из storage и нормализовать их palette states
+/// по block metadata запущенной игры.
+fn load_all_schemas_with_host(
+    host: &dyn mod_api::ClientHost,
+    state: &mut ModState,
+) -> crate::state::SchemaSyncSummary {
+    let summary = state.sync_schemas_from_folder(Some(host), true);
+    write_schema_debug_log(state, &summary);
+    summary
+}
+
+/// Авто-обновление схем из папки: перечитывает только новые/изменённые файлы
+/// и выгружает исчезнувшие.
+fn auto_refresh_schemas_with_host(
+    host: &dyn mod_api::ClientHost,
+    state: &mut ModState,
+) -> crate::state::SchemaSyncSummary {
+    let summary = state.sync_schemas_from_folder(Some(host), false);
+    if summary.changed() {
+        write_schema_debug_log(state, &summary);
+    }
+    summary
 }
 
 // ─── Проверка мира ───
@@ -821,9 +842,13 @@ fn apply_gui_action_inner(
             }
         }
         GuiAction::ReloadSchemas => {
-            load_all_schemas_with_host(host, state);
+            let summary = load_all_schemas_with_host(host, state);
             let count = state.schemas.len();
-            state.status_message = Some(format!("Reloaded {} schema(s) from schemas/", count));
+            let dir = state.storage.schemas_dir().display().to_string();
+            state.status_message = Some(match summary.status_line() {
+                Some(detail) => format!("Reloaded {} schema(s) from {dir} ({detail})", count),
+                None => format!("Reloaded {} schema(s) from {dir}", count),
+            });
         }
         GuiAction::SelectPlacement(id) => {
             state.current_placement = Some(id);
@@ -1469,6 +1494,7 @@ impl Hooks for SchematicHooks {
         let restored = state.restore_persistent_state();
         state.ui_scroll = [0; TAB_COUNT];
         state.verify_tick_counter = 0;
+        state.schema_refresh_tick_counter = 0;
         state.easy_place_counter = 0;
         state.hotkey_was_down = vec![false; keybinds::HOTKEYS.len()];
         scroll_placement_into_view(&mut state);
@@ -1568,6 +1594,18 @@ impl Hooks for SchematicHooks {
         let mut state = self.state.lock().unwrap();
         if !state.in_world {
             return;
+        }
+
+        // Авто-обновление списка схем из папки `schemas/` (~2 секунды):
+        // новые файлы подхватываются, изменённые перечитываются, удалённые выгружаются.
+        state.schema_refresh_tick_counter = state.schema_refresh_tick_counter.wrapping_add(1);
+        if state.schema_refresh_tick_counter >= AUTO_SCHEMA_REFRESH_TICKS {
+            state.schema_refresh_tick_counter = 0;
+            let summary = auto_refresh_schemas_with_host(&*host, &mut state);
+            if let Some(message) = summary.status_line() {
+                ensure_materials_cache(&mut state);
+                state.status_message = Some(format!("Auto-refresh: {}", message));
+            }
         }
 
         // Клавиши мода из Options > Controls: consume_click + edge-trigger по удержанию.

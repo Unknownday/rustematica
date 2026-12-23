@@ -257,7 +257,7 @@ fn reply_schemas(host: &mut dyn ClientHost, state: &mut ModState) {
         say(
             host,
             state,
-            format!("No schemas loaded. Put .litematic/.schem files into {dir} and run /rustematica reload"),
+            format!("No schemas loaded. Put .litematic/.schem files into {dir}; they are picked up automatically (~2s), or run /rustematica reload"),
         );
         return;
     }
@@ -409,10 +409,18 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
         "list" | "placements" => reply_placement_list(host, state, "Placements"),
         "schemas" => reply_schemas(host, state),
         "reload" => {
-            crate::load_all_schemas_with_host(host, state);
+            let summary = crate::load_all_schemas_with_host(host, state);
             let count = state.schemas.len();
             let dir = state.storage.schemas_dir().display().to_string();
-            say(host, state, format!("Reloaded {} schema(s) from {}", count, dir));
+            let detail = summary
+                .status_line()
+                .map(|line| format!(" ({line})"))
+                .unwrap_or_default();
+            say(
+                host,
+                state,
+                format!("Reloaded {} schema(s) from {}{}", count, dir, detail),
+            );
         }
         "select-schema" | "schema" => {
             let Some(name) = rest.first() else {
@@ -1243,11 +1251,8 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
                         .unwrap_or(0);
                     match save_with_backup(&schematic, &path, confirm) {
                         Ok(outcome) => {
-                            // Сбрасываем старую копию в кэше, чтобы перезаписанная
-                            // схема перечиталась с диска сразу, без перезапуска.
-                            if let Some(key) = state.find_schema_key(base) {
-                                state.schemas.remove(&key);
-                            }
+                            // Полный Reload сам перечитает перезаписанный файл и
+                            // обновит размещения, ссылавшиеся на старую версию схемы.
                             crate::load_all_schemas_with_host(host, state);
                             if let Some(key) = state.find_schema_key(base) {
                                 state.select_schema(&key);

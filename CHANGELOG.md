@@ -2,6 +2,15 @@
 
 All notable changes to Rustematica are documented here.
 
+## [1.0.4] - 2026-12-23
+
+### Added
+- Automatic refresh of the schematics folder `%APPDATA%\rustematica\schemas\`: about every 2 seconds Rustematica detects new, changed and deleted `.litematic` / `.schem` files. New files appear in Schemas without pressing Reload; changed files reload and update existing placements in place (their comparison cache resets); deleted files unload their schematics and remove their placements.
+- Failed automatic reloads keep the previous cached schema and show the error in the status bar (the file is retried after its next change). Manual **Reload** / `/rustematica reload` still forces an immediate full refresh.
+
+### Changed
+- `save-schema` now reloads through the folder sync so placements referencing the overwritten schema update automatically; Schemas/Settings GUI and chat messages mention automatic folder refresh.
+
 ## [1.0.3] - 2026-12-23
 
 ### Fixed
