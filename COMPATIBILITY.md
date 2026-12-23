@@ -1,5 +1,11 @@
 # Compatibility
 
+## Origin and license
+
+Rustematica is a **native Rust port of [Litematica](https://modrinth.com/mod/litematica) by masa** to Horizon. The reference source is the Litematica Ornithe 1.12.2 port, version `0.40.1`. Litematica's design, `.litematic` format and schematic-rendering architecture (chunk-section meshes, placements, layers, verification, Easy Place, material list, schematic capture) are the origin of this project.
+
+The project is licensed under the **GNU Lesser General Public License v3.0 (`LGPL-3.0-only`)**, the same license as Litematica. See [LICENSE](LICENSE) and the `ported_from` entry in `horizon-mod.toml` (`id = "litematica"`, `version = "0.40.1"`, `license = "LGPL-3.0-only"`).
+
 ## Verified environment
 
 | Component | Version / commit | Status |
@@ -10,6 +16,8 @@
 | Horizon commit (native) | `fe2aeab55844548807f4d4569ef6d4eae54906b1` | Pinned in manifest |
 | Mixins commit | `4b21053b491513f3991272cca1898e39889de06c` | Pinned in manifest |
 | Content API | `0.2` | Manifest |
+| Upstream project | Litematica (by masa), Ornithe 1.12.2 `0.40.1` | Port origin |
+| License | `LGPL-3.0-only` (same as Litematica) | Manifest + LICENSE |
 
 `horizon-mod.toml` pins the Dec 23 Horizon commit. Build with launcher 0.2.117:
 
@@ -17,13 +25,13 @@
 horizon-launcher native-build --trust-native-code --version nightly-2026-12-23-fe2aeab <path-to-mod-folder>
 ```
 
-Then install `dist/rustematica-1.1.0.hmod` (or `rustematica.hmod`) into `horizon-native-mods` and restart the game. Put `.litematic`/`.schem` files into `%APPDATA%\rustematica\schemas\`; the folder is auto-refreshed about every 2 seconds (new/changed files reload, deleted files unload with their placements), and **Reload** / `/rustematica reload` forces an immediate refresh.
+Then install `dist/rustematica-1.1.0.hmod` (or `rustematica.hmod`) into `horizon-native-mods` and restart the game. Put `.litematic`/`.schem` files into `%APPDATA%\rustematica\schemas\` (or use the **Import...** button on the Schemas tab; **Open folder** opens that directory in the file manager). The folder is auto-refreshed about every 2 seconds (new/changed files reload, deleted files unload with their placements), and **Reload** / `/rustematica reload` forces an immediate refresh.
 
 ## Schematic format compatibility
 
 Supported input:
 
-- Litematica `.litematic` (any `Version` / `MinecraftDataVersion`; palette states are normalized on load).
+- Litematica `.litematic` (any `Version` / `MinecraftDataVersion`; palette states are normalized on load). Output uses Litematica format version 6.
 - Sponge `.schem` v2 and v3 (WorldEdit 7.x).
 
 Horizon runtime: **Minecraft Java Edition 26.4.1**.
@@ -33,8 +41,8 @@ Supported schematic content: all Minecraft Java Edition releases from **1.20 thr
 - Block id renames such as `grass` to `short_grass` (1.20.3), `chain` to `iron_chain` (1.21.9), plus legacy aliases.
 - `creaking_heart` property history (`creaking`/`active` to `creaking_heart_state`).
 - Missing properties introduced in newer versions are filled from the running game's block metadata at runtime (`block_state_id` + `block_state_string`); properties the running version no longer accepts are dropped. No vanilla default-state table is bundled.
-- Block models and textures come from the player's selected resources at runtime. Candidate standalone model ids are requested from naming rules for registered blocks; blockstate JSON is parsed from `assets/<namespace>/blockstates/` and model handles are resolved through `RenderAssets::model`.
-- Blocks unknown to the running game, or whose model files do not match any requested candidate, are shown as a coloured fallback cube.
+- Block models, sprites and colours come from the player's selected resources at runtime. Huge placements use `block_sprites` (baked model faces + atlas sprite names); small placements resolve candidate standalone models through `standalone_models` / `RenderAssets::model`.
+- Blocks unknown to the running game are shown as a solid-colour fallback cube.
 
 ## Saved schematics
 
@@ -42,7 +50,7 @@ Schematics created with `/rustematica save-schema <name>` are written as Litemat
 
 ## Known compatibility notes
 
-- Huge placements (>512 blocks) are drawn by adding full-detail textured block faces to chunk section meshes through `add_section_geometry`, using the player's own baked block models and sprites (`block_sprites`). They render in the terrain pass and are visible within the loaded chunks (render distance).
-- Small placements (<=512 blocks) are drawn through `WorldDrawContext::draw_model_instances` with `ModelInstance::color` (alpha and status colour, engine terrain-model materials). Overlays use world lines; fallback quads use the shared 4,096-quad budget.
+- **Huge placements (>512 blocks)**: drawn as full-detail textured block faces inside chunk section meshes through `add_section_geometry`, using the player's own baked block models and sprites (`block_sprites`). They render in the terrain pass and are visible within the loaded chunks (render distance). Section quads blend by texture alpha only (Horizon's terrain vertex alpha is reserved for HDR light tiers), so the placement opacity setting is not applied to huge placements; they look like solid real blocks (Litematica-style).
+- **Small placements (≤512 blocks)**: drawn through `WorldDrawContext::draw_model_instances` with `ModelInstance::color` (placement opacity and status colour, engine terrain-model materials). Overlays use world lines; fallback quads use the shared 4,096-quad budget.
 - Shader packs/resource packs that replace block models or world rendering may alter mod appearance.
 - `export_unloaded_mode`: `0` refuses saving when selected chunks are not loaded; `1` explicitly writes unloaded chunks as air.

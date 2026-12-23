@@ -1,31 +1,49 @@
 # Horizon API gaps and design decisions
 
-This project targets Horizon content API `0.2` (game 26.4.1, commit `fe2aeab55844548807f4d4569ef6d4eae54906b1`). The notes below record SDK constraints that influenced the implementation; they are intentional design decisions, not missing features.
+This project is a native Rust port of Litematica (by masa) and targets Horizon content API `0.2` (game 26.4.1, commit `fe2aeab55844548807f4d4569ef6d4eae54906b1`). It is licensed under `LGPL-3.0-only`, the same license as Litematica. The notes below record SDK constraints that influenced the implementation; they are intentional design decisions, not missing features.
 
 ## Rendering
 
-### Runtime models and per-face alpha
-`ModelInstance::tint` alpha applies only to faces with a tint index, matching vanilla's model renderer. Most building blocks (stone, concrete, planks, stairs, etc.) have no tinted faces, so tint alone cannot make them translucent or status-coloured.
+### Huge placements: section geometry (Litematica-style chunk meshes)
+Litematica draws schematic blocks in its own chunk-section meshes. Horizon's public equivalent is `add_section_geometry` (`SectionGeometry`): quads are added to each loaded chunk section's mesh on the meshing workers and are drawn in the terrain pass. Constraints and decisions:
 
-**Solution:** `ModelInstance::color` (`with_color`) multiplies a packed `0xAARRGGBB` value into every face after tint, including alpha. Ghost alpha and status colour are supplied through `color`; biome/tint colour is supplied through `tint`. The engine draws copies with alpha below `0xFF` through its translucent terrain-model route and sorts them far-to-near.
+- **Budget**: each section takes up to 262,144 quads and 32 MiB of mesh data (shared with the section's own blocks); up to 128 MiB of added quads may be in flight across workers. The mod adds one quad per exposed block face (culled against neighbours in the same placement); a 47k-block hollow shell is roughly 46k quads spread across ~500 sections, far below the limits.
+- **Loaded sections only**: section quads exist only inside loaded chunks, so a huge placement is visible within the render distance. There is no Horizon API for schematic chunks outside the world's loaded sections.
+- **No per-quad alpha**: `SectionQuad::color` RGB multiplies the sprite, but the terrain shader takes vertex alpha for HDR light tiers and sets fragment alpha from the texture only. `SectionQuad::translucent` selects the translucent pass (for texture alpha), not a placement opacity multiplier. Huge placements are therefore drawn as solid textured blocks; placement opacity applies only to small placements on the model-instance path.
+- **Sprites and geometry**: faces come from `ClientHost::block_sprites`, which resolves the player's own baked models at runtime: atlas sprite key (`FaceSprite::texture` with the `minecraft:` prefix restored), `rect`, `inset`, `uv`, `tint_index`, `translucent`, and all layers in draw order (grass block sides). `Host::block_tint_color` supplies biome tints; vanilla directional shading is applied in the quad colour. Blocks unknown to the client fall back to a flat cube tinted with an approximate colour.
+- **Remesh trigger**: remeshing is requested by listening to the `biome_colors` hook (1-LSB grass tint flip while a rebuild is queued) and calling `Host::refresh_biome_colors`. The scene snapshot is rebuilt on the client thread when the placement/comparison/sprites fingerprint changes (debounced 120 ms), then published as an immutable `Arc<SectionScene>` read by meshing workers.
+
+### Small placements: model instances and per-face alpha
+Small placements (≤512 blocks) keep the per-frame model-instance path:
+
+- `ModelInstance::tint` alpha applies only to faces with a tint index, matching vanilla's model renderer. Most building blocks have no tinted faces, so tint alone cannot make them translucent or status-coloured.
+- **Solution**: `ModelInstance::color` (`with_color`) multiplies a packed `0xAARRGGBB` value into every face after tint, including alpha. Placement opacity and status colour are supplied through `color`; biome/tint colour is supplied through `tint`. The engine draws copies with alpha below `0xFF` through its translucent terrain-model route and sorts them far-to-near.
+- The view budget is 16,384 model instances (shared with the 4,096-quad capacity). Visible blocks are sorted nearest-first; blocks beyond the budget and fallbacks use coloured world quads.
+- Status colours: matched cells are green; with Compare on, missing/wrong cells use the red/pink status colours; wrong block/state cells fall back to red cubes. `WorldDepth::Tested` hides ghosts behind real terrain; `ThroughWalls` is used only for region outline, origin marker and selection points.
 
 ### No bundled game-data tables
-The mod policy forbids shipping Minecraft/Mojang game-data tables. Instead:
+The mod ships no Minecraft/Mojang game-data tables:
 
 - `version_compat` reads default and canonical block states from the host (`block_state_id` / `block_state_string`).
-- `block_models::BlockModelResolver` reads blockstate JSON from the player's selected client resources (`ResourcesHost::resource`) and parses variants/multipart at runtime.
-- `standalone_models` asks the host to bake model ids generated by naming rules (`candidate_models_for_block`) for every block in `RegistrationContext::registry("minecraft:block")` plus loaded schemas. This runs once before resources load; candidates that do not exist are logged by the host and skipped.
-- `RenderAssets::model` resolves the registered model handles after the bake; handles are refreshed on `model_baking_completed` / `client_resources_reloaded`.
+- Huge placements read face sprites, rects, insets, UVs and tint indices from `block_sprites`.
+- `block_models::BlockModelResolver` (small placements) reads blockstate JSON from the player's selected client resources (`ResourcesHost::resource`) and parses variants/multipart at runtime.
+- `standalone_models` asks the host to bake model ids generated by naming rules (`candidate_models_for_block`) for every block in `RegistrationContext::registry("minecraft:block")` plus loaded schemas. Candidates that do not exist are logged by the host and skipped.
+- `RenderAssets::model` resolves registered standalone model handles after the bake; handles are refreshed on `model_baking_completed` / `client_resources_reloaded`.
 
 ### Limits and fallbacks
-- The view budget is 16,384 model instances. Visible blocks are sorted nearest-first; blocks beyond the budget, air markers and wrong-block/wrong-state markers fall back to untextured world quads (shared 4,096-quad budget).
-- Wrongly installed blocks render as bright-red full cubes; missing/planned blocks render as translucent textured models; matched blocks render with the green status tint.
-- There is no per-face culling against ghost neighbours: `ModelInstance::draw_model_instances` culls per model using the baked model metadata, not adjacent schematic cells.
-- `WorldDepth::Tested` hides ghosts behind real world terrain/blocks; `ThroughWalls` is intentionally kept only for the region outline, origin marker and selection points.
-- Double-slab states need the full-block model referenced by the blockstate JSON. Because candidate model registration relies on naming rules without a vanilla table, a double slab whose full-block model is not among the candidates falls back to a coloured cube; top/bottom slabs still use their textured slab models.
+- Double-slab states on the small-placement path need the full-block model referenced by the blockstate JSON; a double slab whose full-block model is not among the candidates falls back to a coloured cube, while top/bottom slabs use their textured slab models.
+- Huge placements render multi-layer flat faces from `BlockSprites`; models with faces that do not lie flat on a block side (crossed planes etc.) are represented by the client's `block_sprites` particle/model fallback as far as `block_sprites` exposes them.
 
 ### `block_state_model` lookup
-`RenderAssets::block_state_model` takes a game-numeric `BlockStateId`, while the mod API exposes block states as process-local `BlockState` values without a public conversion. Runtime rendering therefore uses registered standalone model ids resolved through `RenderAssets::model`, which works for all requested candidates and returns `UnknownModel` for unregistered ones.
+`RenderAssets::block_state_model` takes a game-numeric `BlockStateId`, while the mod API exposes block states as process-local `BlockState` values without a public conversion. The small-placement path therefore uses registered standalone model ids resolved through `RenderAssets::model`.
+
+## File dialog and folders
+
+Horizon's `ClientHost::open_folder` only opens the calling mod's own `config/<id>/` or `horizon-mod-data/<id>/` folders (or `screenshots/`), and the API has no system file picker. Rustematica's schemas folder is `%APPDATA%\rustematica\schemas\`, so the mod uses native OS integration:
+
+- Windows: `GetOpenFileNameW` (`comdlg32`) on a worker thread with COM apartment initialization and the game window as owner; the result is polled in `client_tick_pre`. The folder opener launches `explorer.exe`.
+- macOS: `osascript` file chooser / `open`; Linux: `zenity`/`kdialog` / `xdg-open`.
+- **Import copy safety**: an identical file already in the schemas folder is reused (`AlreadyPresent`), a different file with the same name receives a ` (2)` suffix instead of overwriting, and only `.litematic`/`.schem` files are accepted. After copying, the folder is reloaded immediately and the imported schema is selected.
 
 ## Easy Place / inventory
 
@@ -46,5 +64,7 @@ Direct server menu reads (`container_menu`/`menu.slot`) are not reliable across 
 
 ## Background work
 
-- World scanning runs synchronously in the client tick path (throttled: every 40 ticks, immediate retry every 10 ticks when a placement has no comparison cache yet). For normal schematics this is negligible; very large schematics may cause short spikes on verification ticks.
-- Schematic parsing and litematic writing are synchronous and tested for moderate sizes. Render worker helpers in `src/render/worker.rs` hold snapshot state for future background integration.
+- Automatic world scanning advances incrementally in `client_tick_pre` (`AUTO_VERIFY_CELLS_PER_TICK` cells with a ~1 ms per-tick budget and sub-steps), publishing `ComparisonCache` only when a scan completes; manual Verify stays synchronous. Identical rescans keep the same `cells_fingerprint`, so render scenes are not rebuilt when nothing changed.
+- Section-scene rebuilding for huge placements runs on the client thread when its state fingerprint changes, debounced by 120 ms; meshing workers only read the published snapshot. A changed snapshot triggers a remesh of loaded sections through `refresh_biome_colors`.
+- The file dialog runs on a dedicated worker thread; only the small result copy/import runs in `client_tick_pre`.
+- Schematic parsing and litematic writing are synchronous and tested for moderate sizes.
