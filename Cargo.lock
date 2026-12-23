@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "rustematica"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "flate2",
  "horizon-mod-api",

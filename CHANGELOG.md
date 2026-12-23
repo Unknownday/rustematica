@@ -2,6 +2,13 @@
 
 All notable changes to Rustematica are documented here.
 
+## [1.0.3] - 2026-12-23
+
+### Fixed
+- Schematic storage folder restored to `%APPDATA%\rustematica\` (`C:\Users\<name>\AppData\Roaming\rustematica\schemas\`); drop `.litematic` / `.schem` files into `%APPDATA%\rustematica\schemas\`.
+- Automatic migration from the mistaken `%APPDATA%\rustematic\` folder (1.0.2) and the older `%APPDATA%\horizon_schematic\` folder on first launch.
+- README, mod manifest description, registry description and in-game messages point to `%APPDATA%\rustematica\schemas\`.
+
 ## [1.0.2] - 2026-12-23
 
 ### Changed

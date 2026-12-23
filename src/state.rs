@@ -103,7 +103,7 @@ pub struct ModState {
 }
 
 /// `Default` должен создавать состояние через `new()`, чтобы `storage`
-/// получил реальный путь (`%APPDATA%\rustematic`), а не пустой.
+/// получил реальный путь (`%APPDATA%\rustematica`), а не пустой.
 impl Default for ModState {
     fn default() -> Self {
         Self::new()
@@ -161,12 +161,13 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Каталог хранения мода: `<root>/rustematic`, с однократной миграцией из
-/// старого `<root>/rustematica` или `<root>/horizon_schematic`, если новый каталог ещё не создан.
+/// Каталог хранения мода: `<root>/rustematica`, с однократной миграцией из
+/// старого `<root>/rustematic` (ошибочная папка 1.0.2) или `<root>/horizon_schematic`,
+/// если новый каталог ещё не создан.
 pub fn migrate_legacy_storage(root: &Path) -> PathBuf {
-    let new_dir = root.join("rustematic");
+    let new_dir = root.join("rustematica");
     if !new_dir.exists() {
-        for old_dir in [root.join("rustematica"), root.join("horizon_schematic")] {
+        for old_dir in [root.join("rustematic"), root.join("horizon_schematic")] {
             if old_dir.exists() {
                 let _ = copy_dir_recursive(&old_dir, &new_dir);
                 break;
@@ -190,7 +191,7 @@ impl ModState {
                     .filter(|p| !p.is_empty())
                     .map(|p| migrate_legacy_storage(&PathBuf::from(p)))
             })
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("rustematic")));
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("rustematica")));
 
         let storage = FileStorage::new(base);
         let config = ConfigState::default();
@@ -901,7 +902,7 @@ mod tests {
         std::fs::write(old.join("state.json"), "test-state").unwrap();
         std::fs::write(old.join("schemas").join("house.schem"), b"data").unwrap();
         let new_dir = migrate_legacy_storage(&root);
-        assert_eq!(new_dir, root.join("rustematic"));
+        assert_eq!(new_dir, root.join("rustematica"));
         assert_eq!(std::fs::read_to_string(new_dir.join("state.json")).unwrap(), "test-state");
         assert_eq!(
             std::fs::read(new_dir.join("schemas").join("house.schem")).unwrap(),
@@ -911,14 +912,14 @@ mod tests {
     }
 
     #[test]
-    fn migrates_previous_rustematica_storage_directory() {
-        let root = temp_dir("migrate_rustematica_root");
-        let old = root.join("rustematica");
+    fn migrates_previous_rustematic_storage_directory() {
+        let root = temp_dir("migrate_rustematic_root");
+        let old = root.join("rustematic");
         std::fs::create_dir_all(old.join("schemas")).unwrap();
         std::fs::write(old.join("config.json"), "test-config").unwrap();
         std::fs::write(old.join("schemas").join("house.litematic"), b"data").unwrap();
         let new_dir = migrate_legacy_storage(&root);
-        assert_eq!(new_dir, root.join("rustematic"));
+        assert_eq!(new_dir, root.join("rustematica"));
         assert_eq!(std::fs::read_to_string(new_dir.join("config.json")).unwrap(), "test-config");
         assert_eq!(
             std::fs::read(new_dir.join("schemas").join("house.litematic")).unwrap(),
