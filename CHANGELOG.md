@@ -7,6 +7,11 @@ All notable changes to Rustematica are documented here.
 ### Added
 - Schemas tab: **Import...** button opens the system file dialog, copies the chosen `.litematic` / `.schem` into `%APPDATA%\rustematica\schemas\` (with safe collision handling: identical files are reused, different files get a ` (2)` suffix), reloads the folder immediately and selects the imported schema. **Open folder** opens the schemas folder in the desktop file manager.
 
+### Documentation and license
+- Rustematica is documented as a **native Rust port of Litematica** (by masa; reference: Litematica Ornithe 1.12.2 `0.40.1`) for Horizon, with `ported_from` metadata in `horizon-mod.toml` (`id = "litematica"`, `version = "0.40.1"`, `license = "LGPL-3.0-only"`).
+- License changed from MIT to **GNU LGPL v3.0 (`LGPL-3.0-only`)**, the same license as Litematica; `LICENSE` now contains the LGPL v3 text verbatim.
+- Refreshed `README.md` (English and Russian), `COMPATIBILITY.md` and `docs/` (`architecture.md`, `api-gaps.md`, `test-plan.md`, `format.md`, `user-guide.md`) for 1.1.0: Litematica-style section-mesh rendering, Import/Open folder buttons, budgeted auto-verify, 133 tests and 26.4.1 support.
+
 ### Compatibility
 - Updated for Horizon Launcher `0.2.117` and Minecraft Java Edition `26.4.1` (Horizon commit `fe2aeab55844548807f4d4569ef6d4eae54906b1`, mixins `4b21053b491513f3991272cca1898e39889de06c`). Supported schematic content now covers all releases from 1.20 through 26.4.1.
 

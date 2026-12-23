@@ -1,8 +1,10 @@
 # Schematic formats
 
+Rustematica is a native Rust port of Litematica (by masa; reference: Litematica Ornithe 1.12.2 v0.40.1) for Horizon, licensed under LGPL-3.0-only (the same license as Litematica). Its schematic formats, normalization and capture behavior follow Litematica; no Minecraft/Mojang game-data tables are bundled.
+
 ## Litematica `.litematic`
 
-Rustematica reads and writes GZip-compressed NBT `.litematic` files.
+Rustematica reads and writes GZip-compressed NBT `.litematic` files in Litematica's format (version 6 for written files).
 
 Root compound produced by `Schematic::to_nbt()`:
 
