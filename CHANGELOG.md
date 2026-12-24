@@ -2,6 +2,12 @@
 
 All notable changes to Rustematica are documented here.
 
+## [1.1.1] - 2026-12-24
+
+### Fixed
+- Huge-placement section renderer no longer makes holes in walls around snow layers, slabs, stairs, torches, signs and other partial or see-through blocks. Face culling now hides a face only when the neighbouring cell is an opaque full cube (`faces_occlude` checks whole non-cutout, non-translucent base faces on every side); previously any occupied cell culled the neighbour's entire face, even a 1-layer snow block that covers only 1/8 of the cell.
+- Added a unit test covering full cubes, partial faces, cutout/translucent cubes and grass-style multi-layer faces (134 tests passing).
+
 ## [1.1.0] - 2026-12-24
 
 ### Added

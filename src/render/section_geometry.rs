@@ -177,6 +177,11 @@ struct FaceLayer {
     uvs: [[f32; 2]; 4],
     tint_index: i32,
     translucent: bool,
+    /// The face covers a whole block side at the block's outer plane
+    /// (`rect == [0,0,1,1]` and `inset == 0`).
+    full_face: bool,
+    /// Some texels of the sprite are clear (cutout).
+    cutout: bool,
 }
 
 struct StateVisual {
@@ -184,9 +189,24 @@ struct StateVisual {
     block_id: String,
     faces: [Vec<FaceLayer>; 6],
     empty: bool,
+    /// True only for an opaque full cube: its model covers every side
+    /// completely and can hide a neighbour's face. Partial or see-through
+    /// models (snow layers, slabs, stairs, glass, leaves, ...) must never cull
+    /// a neighbour's full face, otherwise walls get holes around them.
+    occluder: bool,
     /// Solid colour for blocks the client does not know: applied to the flat
     /// fallback cube instead of the sprite's own colour.
     fallback_rgb: Option<[u8; 3]>,
+}
+
+/// Whether a model is an opaque full cube that hides the touching faces of
+/// its neighbours. Only the first layer on each side matters: grass-like
+/// blocks draw an opaque base face first and a cutout tinted overlay second.
+fn faces_occlude(faces: &[Vec<FaceLayer>; 6]) -> bool {
+    faces.iter().all(|side| {
+        side.first()
+            .is_some_and(|layer| layer.full_face && !layer.translucent && !layer.cutout)
+    })
 }
 
 /// Build one axis-aligned face quad from a `FaceSprite`'s placement on its
@@ -303,6 +323,8 @@ fn resolve_visual(
                     uvs,
                     tint_index: face.tint_index,
                     translucent: face.translucent,
+                    full_face: face.rect == [0.0, 0.0, 1.0, 1.0] && face.inset == 0.0,
+                    cutout: face.sprite.cutout,
                 });
                 resolved_model = true;
             }
@@ -324,6 +346,8 @@ fn resolve_visual(
                         uvs,
                         tint_index: -1,
                         translucent: false,
+                        full_face: true,
+                        cutout: false,
                     });
                 }
             }
@@ -340,11 +364,13 @@ fn resolve_visual(
         fallback_rgb = Some(rgb);
     }
     let empty = !faces.iter().any(|side| !side.is_empty());
+    let occluder = resolved_model && faces_occlude(&faces);
     StateVisual {
         block_state,
         block_id,
         faces,
         empty,
+        occluder,
         fallback_rgb,
     }
 }
@@ -420,6 +446,9 @@ pub fn build_scene(host: &dyn ClientHost, sources: &[SceneSource<'_>]) -> Sectio
 
         let mut cells: Vec<(i32, i32, i32, usize, u8)> = Vec::new();
         let mut occupied: HashSet<(i32, i32, i32)> = HashSet::new();
+        // Only opaque full cubes occlude neighbour faces; partial blocks such
+        // as snow layers, slabs and stairs leave the neighbouring face visible.
+        let mut occluders: HashSet<(i32, i32, i32)> = HashSet::new();
         for block in placement.iter_blocks(source.player_world_y) {
             let wx = block.world.x;
             let wy = block.world.y;
@@ -467,6 +496,9 @@ pub fn build_scene(host: &dyn ClientHost, sources: &[SceneSource<'_>]) -> Sectio
                 continue;
             }
             if occupied.insert((wx, wy, wz)) {
+                if visuals[state_idx].occluder {
+                    occluders.insert((wx, wy, wz));
+                }
                 cells.push((wx, wy, wz, state_idx, code));
             }
         }
@@ -487,7 +519,7 @@ pub fn build_scene(host: &dyn ClientHost, sources: &[SceneSource<'_>]) -> Sectio
             }
             for side in 0..6 {
                 let (dx, dy, dz) = SIDE_OFFSETS[side];
-                if occupied.contains(&(wx + dx, wy + dy, wz + dz)) {
+                if occluders.contains(&(wx + dx, wy + dy, wz + dz)) {
                     continue;
                 }
                 let shade = SIDE_SHADE[side];
@@ -625,6 +657,45 @@ mod tests {
             assert!((uv[1] - (1.0 - corner[1])).abs() < 1e-6);
             assert_eq!(corner[2], 0.0);
         }
+    }
+
+    fn test_layer(full_face: bool, translucent: bool, cutout: bool) -> FaceLayer {
+        FaceLayer {
+            sprite: Arc::from("minecraft:block/stone"),
+            corners: [[0.0; 3]; 4],
+            uvs: [[0.0; 2]; 4],
+            tint_index: -1,
+            translucent,
+            full_face,
+            cutout,
+        }
+    }
+
+    #[test]
+    fn only_opaque_full_cubes_occlude_neighbour_faces() {
+        let cube: [Vec<FaceLayer>; 6] = std::array::from_fn(|_| vec![test_layer(true, false, false)]);
+        assert!(faces_occlude(&cube));
+
+        // A snow layer / slab / stair side is not a full outer face.
+        let mut partial = cube.clone();
+        partial[2] = vec![test_layer(false, false, false)];
+        assert!(!faces_occlude(&partial));
+
+        // Cutout and translucent cubes (leaves, glass) do not hide neighbours.
+        let mut cutout = cube.clone();
+        cutout[1] = vec![test_layer(true, false, true)];
+        assert!(!faces_occlude(&cutout));
+        let mut glass = cube.clone();
+        glass[4] = vec![test_layer(true, true, false)];
+        assert!(!faces_occlude(&glass));
+
+        // Grass: opaque base layer first, cutout tinted overlay second.
+        let mut grass = cube.clone();
+        grass[2] = vec![
+            test_layer(true, false, false),
+            test_layer(true, false, true),
+        ];
+        assert!(faces_occlude(&grass));
     }
 
     #[test]
