@@ -126,6 +126,8 @@ pub enum GuiAction {
     ShiftOrigin(i32, i32, i32),
     /// Сохранить состояние и конфиг.
     SaveState,
+    /// Close the floating mod window (X in the title bar).
+    CloseScreen,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +144,55 @@ struct GuiElement {
     label: String,
     action: Option<GuiAction>,
     kind: ElementKind,
+}
+
+/// Floating mod window size for the whole GUI area `w`×`h` (GUI pixels).
+/// Keeps the game visible around the window on every side.
+pub fn window_size(w: f32, h: f32) -> [f32; 2] {
+    let ww = (w - 56.0)
+        .clamp(320.0, 560.0)
+        .min((w - 16.0).max(120.0));
+    let wh = (h - 32.0)
+        .clamp(206.0, 360.0)
+        .min((h - 16.0).max(80.0));
+    [ww, wh]
+}
+
+/// Window rectangle `[x, y, w, h]` for screen size `w`×`h` and a saved
+/// offset from the centred position. Always clamped inside the screen.
+pub fn window_rect(w: f32, h: f32, offset: [f32; 2]) -> [f32; 4] {
+    let [ww, wh] = window_size(w, h);
+    let base_x = (w - ww) * 0.5;
+    let base_y = (h - wh) * 0.5;
+    let x = (base_x + offset[0]).clamp(0.0, (w - ww).max(0.0));
+    let y = (base_y + offset[1]).clamp(0.0, (h - wh).max(0.0));
+    [x, y, ww, wh]
+}
+
+/// Clamp a drag offset so the window stays fully on screen.
+pub fn clamp_window_offset(w: f32, h: f32, offset: [f32; 2]) -> [f32; 2] {
+    let [ww, wh] = window_size(w, h);
+    let base_x = (w - ww) * 0.5;
+    let base_y = (h - wh) * 0.5;
+    [
+        offset[0].clamp(-base_x, w - ww - base_x),
+        offset[1].clamp(-base_y, h - wh - base_y),
+    ]
+}
+
+/// Title-bar rectangle of the floating window for dragging.
+pub fn window_title_rect(w: f32, h: f32, offset: [f32; 2]) -> [f32; 4] {
+    let rect = window_rect(w, h, offset);
+    [rect[0], rect[1], rect[2], 20.0]
+}
+
+/// Whether `mouse` is over the window title bar.
+pub fn point_in_window_title(w: f32, h: f32, offset: [f32; 2], mouse: [f32; 2]) -> bool {
+    let rect = window_title_rect(w, h, offset);
+    mouse[0] >= rect[0]
+        && mouse[0] <= rect[0] + rect[2]
+        && mouse[1] >= rect[1]
+        && mouse[1] <= rect[1] + rect[3]
 }
 
 fn point_in_rect(x: f32, y: f32, rect: &[f32; 4]) -> bool {
@@ -279,9 +330,10 @@ fn list_visible_rows(ch: f32, top: f32) -> usize {
 
 /// Максимальное смещение прокрутки для вкладки.
 pub fn max_scroll_for_tab(state: &ModState, tab: usize, w: f32, h: f32) -> usize {
-    let cw = w - 2.0 * MARGIN;
-    let ch = h - CONTENT_TOP - STATUS_H;
-    if cw < 80.0 || ch < 40.0 {
+    let win = window_rect(w, h, state.gui_window_offset);
+    let cw = win[2] - 2.0 * MARGIN;
+    let ch = win[3] - CONTENT_TOP - STATUS_H;
+    if cw < 80.0 || ch < 16.0 {
         return 0;
     }
     match tab {
@@ -315,19 +367,20 @@ struct LayoutBuilder {
 }
 
 impl LayoutBuilder {
-    fn new(w: f32, h: f32) -> Option<Self> {
-        let cw = w - 2.0 * MARGIN;
-        let ch = h - CONTENT_TOP - STATUS_H;
-        if cw < 80.0 || ch < 40.0 {
+    fn new(win: [f32; 4]) -> Option<Self> {
+        let [wx, wy, ww, wh] = win;
+        let cw = ww - 2.0 * MARGIN;
+        let ch = wh - CONTENT_TOP - STATUS_H;
+        if cw < 80.0 || ch < 16.0 {
             return None;
         }
         Some(Self {
             elements: Vec::new(),
-            cx: MARGIN,
-            cy: CONTENT_TOP,
+            cx: wx + MARGIN,
+            cy: wy + CONTENT_TOP,
             cw,
             ch,
-            w,
+            w: ww,
         })
     }
 
@@ -460,7 +513,6 @@ fn build_schemas_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32,
         None => cw,
     };
 
-    lb.text(cx + 8.0, cy + 8.0, "Schemas", COL_TEXT);
     lb.header_buttons_right(vec![
         (
             84.0,
@@ -540,7 +592,7 @@ fn build_schemas_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32,
         format!("Selected: {}", selected)
     } else {
         format!(
-            "{}-{} of {} | Selected: {} | click row, then Add placement",
+            "{}-{} of {} | Selected: {}",
             scroll + 1,
             (scroll + visible).min(n),
             n,
@@ -1021,12 +1073,12 @@ fn build_materials_tab(
 }
 
 fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32, cw: f32) {
-    lb.text(cx + 8.0, cy + 8.0, "Settings", COL_TEXT);
+    lb.text(cx + 8.0, cy + 4.0, "Settings", COL_TEXT);
     let c = state.config.get();
     let ep = if state.easy_place.active { "ON" } else { "OFF" };
     lb.text(
         cx + 8.0,
-        cy + 30.0,
+        cy + 15.0,
         fit(
             &format!(
                 "Ghost opacity: {} | Easy Place throttle: {} ticks | Easy Place: {}",
@@ -1037,7 +1089,7 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
         COL_DIM,
     );
     lb.button_row(
-        cy + 48.0,
+        cy + 27.0,
         BTN_H,
         vec![
             ("Opacity -".into(), GuiAction::ConfigOpacityDown, true, COL_BTN),
@@ -1063,7 +1115,7 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
         ],
     );
     lb.button_row(
-        cy + 70.0,
+        cy + 48.0,
         BTN_H,
         vec![
             (
@@ -1087,7 +1139,7 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
         ],
     );
     lb.button_row(
-        cy + 92.0,
+        cy + 69.0,
         BTN_H,
         vec![
             ("Save state".into(), GuiAction::SaveState, true, COL_BTN_GREEN),
@@ -1097,7 +1149,7 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
     let storage = state.storage.base_dir.display().to_string();
     lb.text(
         cx + 8.0,
-        cy + 116.0,
+        cy + 92.0,
         fit(&format!("Storage: {}", storage), max_chars(cw - 16.0)),
         COL_DIM,
     );
@@ -1108,13 +1160,13 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
         .unwrap_or_else(|| "(not in world)".into());
     lb.text(
         cx + 8.0,
-        cy + 129.0,
+        cy + 103.0,
         fit(&format!("World schematics: {}", world_state), max_chars(cw - 16.0)),
         COL_DIM,
     );
     lb.text(
         cx + 8.0,
-        cy + 142.0,
+        cy + 114.0,
         fit(
             &format!(
                 "Schemas: {} | Placements: {} | In world: {} | Dimension: {}",
@@ -1129,7 +1181,7 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
     );
     lb.text(
         cx + 8.0,
-        cy + 155.0,
+        cy + 125.0,
         fit(
             "Keys: Options > Controls > Rustematica | Defaults: O N R M ]/[ K C G/H",
             max_chars(cw - 16.0),
@@ -1140,23 +1192,35 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
 
 fn build_layout(state: &ModState, w: f32, h: f32) -> Vec<GuiElement> {
     let mut elements = Vec::new();
-    if w < 120.0 || h < 80.0 {
+    let win = window_rect(w, h, state.gui_window_offset);
+    let [wx, wy, ww, wh] = win;
+    if ww < 120.0 || wh < 80.0 {
         return elements;
     }
     let active_tab = state.current_tab.min(TAB_COUNT - 1);
     let gap = 2.0;
-    let tab_w = ((w - 2.0 * MARGIN - gap * (TAB_COUNT as f32 - 1.0)) / TAB_COUNT as f32).max(16.0);
+    let tab_w = ((ww - 2.0 * MARGIN - gap * (TAB_COUNT as f32 - 1.0)) / TAB_COUNT as f32).max(16.0);
     for i in 0..TAB_COUNT {
-        let x = MARGIN + i as f32 * (tab_w + gap);
+        let x = wx + MARGIN + i as f32 * (tab_w + gap);
         elements.push(GuiElement {
-            rect: [x, TAB_Y, tab_w, TAB_H],
+            rect: [x, wy + TAB_Y, tab_w, TAB_H],
             label: TAB_LABELS[i].to_string(),
             action: Some(GuiAction::SwitchTab(i)),
             kind: ElementKind::Tab { active: i == active_tab },
         });
     }
-    if let Some(mut lb) = LayoutBuilder::new(w, h) {
+    if let Some(mut lb) = LayoutBuilder::new(win) {
         build_tab(&mut lb, state, active_tab);
+        lb.button(
+            wx + ww - 22.0,
+            wy + 3.0,
+            16.0,
+            14.0,
+            "X",
+            GuiAction::CloseScreen,
+            true,
+            COL_BTN_RED,
+        );
         elements.extend(lb.elements);
     }
     elements
@@ -1255,14 +1319,27 @@ pub fn render_gui(
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    draw.fill([0.0, 0.0, w, h], COL_TOP);
-    draw.text("Rustematica", [MARGIN, 8.0], COL_TEXT, false);
-    draw.fill([0.0, 44.0, w, 1.0], COL_SEP);
+    let win = window_rect(w, h, state.gui_window_offset);
+    let [wx, wy, ww, wh] = win;
+    // Dim the world behind the floating mod window.
+    draw.fill([0.0, 0.0, w, h], 0xA0000000);
+    // Soft drop shadow and window body.
+    draw.fill([wx + 4.0, wy + 4.0, ww, wh], 0x50000000);
+    draw.fill([wx + 2.0, wy + 2.0, ww, wh], 0x70000000);
+    draw.fill([wx, wy, ww, wh], COL_TOP);
+    // Title bar (draggable) and tab separator.
+    draw.fill([wx, wy, ww, 20.0], COL_PANEL);
+    draw.fill([wx, wy + 20.0, ww, 1.0], COL_SEP);
+    draw.text("Rustematica", [wx + MARGIN, wy + 6.0], COL_TEXT, false);
+    draw.fill([wx, wy + 44.0, ww, 1.0], COL_SEP);
 
     let elements = build_layout(state, w, h);
-    let panel_h = (h - CONTENT_TOP - STATUS_H).max(0.0);
+    let panel_h = (wh - CONTENT_TOP - STATUS_H).max(0.0);
     if panel_h > 0.0 {
-        draw.fill([MARGIN, CONTENT_TOP, w - 2.0 * MARGIN, panel_h], COL_PANEL);
+        draw.fill(
+            [wx + MARGIN, wy + CONTENT_TOP, ww - 2.0 * MARGIN, panel_h],
+            COL_PANEL,
+        );
     }
 
     for el in &elements {
@@ -1312,17 +1389,22 @@ pub fn render_gui(
     }
 
     if state.current_tab.min(TAB_COUNT - 1) == 0 {
-        let ch = h - CONTENT_TOP - STATUS_H;
-        if let Some(rect) = schemas_preview_rect(MARGIN, CONTENT_TOP, w - 2.0 * MARGIN, ch) {
+        let ch = wh - CONTENT_TOP - STATUS_H;
+        if let Some(rect) = schemas_preview_rect(
+            wx + MARGIN,
+            wy + CONTENT_TOP,
+            ww - 2.0 * MARGIN,
+            ch,
+        ) {
             draw_schemas_preview(draw, state, rect);
         }
     }
 
-    let status_y = h - STATUS_H;
-    draw.fill([0.0, status_y, w, STATUS_H], COL_TOP);
-    draw.fill([0.0, status_y, w, 1.0], COL_SEP);
+    let status_y = wy + wh - STATUS_H;
+    draw.fill([wx, status_y, ww, STATUS_H], COL_TOP);
+    draw.fill([wx, status_y, ww, 1.0], COL_SEP);
     let default_msg = format!(
-        "P: {} | Curr: {} | World: {} | click items, wheel scrolls",
+        "P: {} | Curr: {} | World: {} | drag title bar, wheel scrolls",
         state.placements.len(),
         state
             .current_placement
@@ -1334,8 +1416,14 @@ pub fn render_gui(
         Some(m) => (m.clone(), 0xFFE8E8F0),
         None => (default_msg, COL_MUTED),
     };
-    let text = fit(&msg, max_chars(w - 2.0 * MARGIN));
-    draw.text(&text, [MARGIN, status_y + 6.0], color, false);
+    let text = fit(&msg, max_chars(ww - 2.0 * MARGIN));
+    draw.text(&text, [wx + MARGIN, status_y + 6.0], color, false);
+    // Window border on top.
+    let border = 0xFF555A78u32;
+    draw.fill([wx - 1.0, wy - 1.0, ww + 2.0, 1.0], border);
+    draw.fill([wx - 1.0, wy + wh, ww + 2.0, 1.0], border);
+    draw.fill([wx - 1.0, wy, 1.0, wh], border);
+    draw.fill([wx + ww, wy, 1.0, wh], border);
 }
 
 #[cfg(test)]
@@ -1541,12 +1629,15 @@ mod tests {
         state.current_tab = 0;
         let w = 426.0;
         let h = 240.0;
-        let ch = h - CONTENT_TOP - STATUS_H;
-        let rect = schemas_preview_rect(MARGIN, CONTENT_TOP, w - 2.0 * MARGIN, ch)
+        let win = window_rect(w, h, state.gui_window_offset);
+        let cx = win[0] + MARGIN;
+        let cy = win[1] + CONTENT_TOP;
+        let ch = win[3] - CONTENT_TOP - STATUS_H;
+        let rect = schemas_preview_rect(cx, cy, win[2] - 2.0 * MARGIN, ch)
             .expect("preview panel at default size");
         assert!(rect[2] >= 100.0 && rect[3] >= 80.0);
-        assert!(rect[0] + rect[2] <= w - MARGIN + 0.01);
-        assert!(rect[1] + rect[3] <= CONTENT_TOP + ch + 0.01);
+        assert!(rect[0] + rect[2] <= win[0] + win[2] - MARGIN + 0.01);
+        assert!(rect[1] + rect[3] <= cy + ch + 0.01);
         for key in ["alpha", "beta"] {
             let row = build_layout(&state, w, h)
                 .into_iter()
@@ -1561,6 +1652,44 @@ mod tests {
         }
         // Narrow/tiny layouts omit the preview and keep the full-width list.
         assert!(schemas_preview_rect(MARGIN, CONTENT_TOP, 200.0, 30.0).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn floating_window_is_centered_smaller_than_screen_and_draggable() {
+        let (mut state, dir) = state_with_two_schemas();
+        let w = 426.0;
+        let h = 240.0;
+        let win = window_rect(w, h, [0.0, 0.0]);
+        assert!(win[2] < w - 16.0 && win[3] < h - 16.0, "window inside screen: {win:?}");
+        assert!((win[0] - (w - win[0] - win[2])).abs() <= 1.0);
+        assert!((win[1] - (h - win[1] - win[3])).abs() <= 1.0);
+        // Dragging shifts the window and clamps it inside the screen.
+        state.gui_window_offset = [20.0, -8.0];
+        let moved = window_rect(w, h, state.gui_window_offset);
+        assert!((moved[0] - (win[0] + 20.0)).abs() <= 1.0);
+        assert!((moved[1] - (win[1] - 8.0)).abs() <= 1.0);
+        let clamped = clamp_window_offset(w, h, [10_000.0, -10_000.0]);
+        let edge = window_rect(w, h, clamped);
+        assert!((edge[0] - (w - edge[2])).abs() < 0.01);
+        assert!(edge[1].abs() < 0.01);
+        // Clicking the title bar starts a drag; clicking outside buttons is not a click.
+        let title = [
+            win[0] + 40.0,
+            win[1] + 10.0,
+        ];
+        assert!(point_in_window_title(w, h, [0.0, 0.0], title));
+        assert_eq!(hit_test_gui(&state, title, w, h), None);
+        // The close button is inside the title bar and hit-testable.
+        let close = build_layout(&state, w, h)
+            .into_iter()
+            .find(|e| e.action == Some(GuiAction::CloseScreen))
+            .expect("close button");
+        let c = [
+            close.rect[0] + close.rect[2] * 0.5,
+            close.rect[1] + close.rect[3] * 0.5,
+        ];
+        assert_eq!(hit_test_gui(&state, c, w, h), Some(GuiAction::CloseScreen));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

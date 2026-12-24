@@ -177,6 +177,13 @@ pub struct ModState {
     pub current_tab: usize,
     /// Прокрутка списков GUI по вкладкам.
     pub ui_scroll: [usize; 6],
+    /// Offset of the floating mod window from the screen centre (GUI pixels).
+    pub gui_window_offset: [f32; 2],
+    /// True while the floating window title bar is being dragged.
+    pub gui_window_dragging: bool,
+    /// Set by the window close button; handled on the next client tick where
+    /// the host is mutable.
+    pub close_screen_requested: bool,
     /// Последнее информационное сообщение для статус-бара.
     pub status_message: Option<String>,
     /// Счётчик тиков для фонового обновления проверки мира.
@@ -332,6 +339,9 @@ impl ModState {
             state_dirty: false,
             current_tab: 0,
             ui_scroll: [0; 6],
+            gui_window_offset: [0.0, 0.0],
+            gui_window_dragging: false,
+            close_screen_requested: false,
             status_message: None,
             verify_tick_counter: 0,
             auto_verify_progress: None,
@@ -875,6 +885,8 @@ impl ModState {
     pub fn exit_world(&mut self) {
         self.world_id = None;
         self.in_world = false;
+        self.gui_window_dragging = false;
+        self.close_screen_requested = false;
         self.world_state_file = None;
         self.world_label = None;
         self.preview_cache = None;

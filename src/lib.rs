@@ -70,8 +70,6 @@ const GHOST_VIEW_DISTANCE: f64 = 96.0;
 /// РњР°РєСЃРёРјСѓРј ghost-Р±Р»РѕРєРѕРІ, СЃРѕР±РёСЂР°РµРјС‹С… Р·Р° РєР°РґСЂ (СЃРѕРІРїР°РґР°РµС‚ СЃ Р±СЋРґР¶РµС‚РѕРј
 /// model instances РІ Horizon Рё РѕРіСЂР°РЅРёС‡РёРІР°РµС‚ СЂР°Р±РѕС‚Сѓ СЂРµРЅРґРµСЂР° РЅР° РѕРіСЂРѕРјРЅС‹С… СЃС…РµРјР°С…).
 const MAX_GHOST_BLOCKS_PER_FRAME: usize = 1_024;
-/// Nearest huge-placement blocks whose edges get outline lines per frame.
-const MAX_HUGE_OUTLINE_BLOCKS_PER_FRAME: usize = 768;
 /// Nearest visible ghost blocks drawn with their full textured block models.
 /// Farther blocks use the much cheaper flat-quad silhouette path so huge
 /// schematics stay close to the game's uncapped frame rate.
@@ -1464,6 +1462,9 @@ fn apply_gui_action_inner(
                 state.status_message = Some("Save failed (check storage folder permissions)".into());
             }
         }
+        GuiAction::CloseScreen => {
+            state.close_screen_requested = true;
+        }
     }
 }
 
@@ -1621,6 +1622,8 @@ fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, i
             if host.mod_screen() == Some(MOD_ID) {
                 host.mod_screen_close(MOD_ID);
             } else if host.current_screen().is_none() && state.in_world {
+                state.gui_window_offset = [0.0, 0.0];
+                state.gui_window_dragging = false;
                 let _ = host.mod_screen_open(MOD_ID);
             }
         }
@@ -1759,8 +1762,11 @@ fn section_scene_key(
     player_y: Option<i32>,
 ) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    let enabled = state.config.get().enabled;
+    let cfg = state.config.get();
+    let enabled = cfg.enabled;
+    let show_outline = cfg.show_block_outline;
     mix_hash(&mut hash, u64::from(enabled));
+    mix_hash(&mut hash, u64::from(show_outline));
     for byte in state.dimension.as_bytes() {
         mix_hash(&mut hash, u64::from(*byte));
     }
@@ -1775,7 +1781,7 @@ fn section_scene_key(
         if pl.dimension != state.dimension {
             continue;
         }
-        if pl.schematic.total_block_count() <= FULL_GHOST_DETAILS_UP_TO {
+        if pl.schematic.total_block_count() <= FULL_GHOST_DETAILS_UP_TO && !show_outline {
             continue;
         }
         let id = pl.id.as_u128();
@@ -1889,7 +1895,9 @@ fn sync_section_geometry(
         return false;
     }
 
-    let enabled = state.config.get().enabled;
+    let cfg = state.config.get();
+    let enabled = cfg.enabled;
+    let show_outline = cfg.show_block_outline;
     let guards: Vec<_> = state
         .placements
         .iter()
@@ -1898,11 +1906,14 @@ fn sync_section_geometry(
     let sources: Vec<render::section_geometry::SceneSource<'_>> = guards
         .iter()
         .filter_map(|pl| {
+            let huge = pl.schematic.total_block_count() > FULL_GHOST_DETAILS_UP_TO;
+            let faces = huge;
+            let outline = show_outline;
             if !enabled
                 || pl.dimension != state.dimension
                 || !pl.visible
                 || pl.opacity == 0
-                || pl.schematic.total_block_count() <= FULL_GHOST_DETAILS_UP_TO
+                || (!faces && !outline)
                 || matches!(
                     pl.render_style,
                     RenderStyle::OriginMarker | RenderStyle::RegionOutline
@@ -1919,6 +1930,8 @@ fn sync_section_geometry(
                 placement: pl,
                 scan_cells,
                 player_world_y: player_y,
+                faces,
+                outline,
             })
         })
         .collect();
@@ -1942,6 +1955,8 @@ fn reset_section_geometry(sync: &Mutex<SectionSync>) {
 }
 
 #[mod_api::horizon_mod]
+// Window-mode and drag state live in ModState; the hooks below expose the
+// window interactions alongside the existing tab/button clicks.
 impl Hooks for SchematicHooks {
     /// Р РµРіРёСЃС‚СЂР°С†РёСЏ РјРѕРґР°: РєР»Р°РІРёС€Рё РґР»СЏ Options > Controls Рё crash report СЃРµРєС†РёСЏ.
     fn register(&self, registrar: &mut dyn mod_api::Registrar, _context: &mod_api::RegistrationContext) {
@@ -2044,10 +2059,58 @@ impl Hooks for SchematicHooks {
         let h = event.screen.rect[3];
         let mut state = self.state.lock().unwrap();
         ensure_materials_cache(&mut state);
-        if let Some(action) = hit_test_gui(&state, mouse, w, h) {
-            apply_gui_action(host, &mut state, action, [w, h]);
+        state.gui_window_dragging = false;
+        match hit_test_gui(&state, mouse, w, h) {
+            Some(action) => apply_gui_action(host, &mut state, action, [w, h]),
+            None => {
+                if gui::point_in_window_title(w, h, state.gui_window_offset, mouse) {
+                    state.gui_window_dragging = true;
+                }
+            }
         }
         drop(state);
+        mod_api::Flow::Cancel
+    }
+
+    /// Release the mouse: stop dragging the floating window title bar.
+    fn screen_mouse_button_released_pre(
+        &self,
+        host: &dyn mod_api::ClientHost,
+        event: &mut mod_api::ScreenMouseButtonReleasedPreEvent,
+    ) -> mod_api::Flow {
+        if host.mod_screen() != Some(MOD_ID) {
+            return mod_api::Flow::Continue;
+        }
+        if event.button == 0 {
+            if let Ok(mut state) = self.state.lock() {
+                state.gui_window_dragging = false;
+            }
+        }
+        mod_api::Flow::Cancel
+    }
+
+    /// Drag the floating window by its title bar.
+    fn screen_mouse_dragged_pre(
+        &self,
+        host: &dyn mod_api::ClientHost,
+        event: &mut mod_api::ScreenMouseDraggedPreEvent,
+    ) -> mod_api::Flow {
+        if host.mod_screen() != Some(MOD_ID) {
+            return mod_api::Flow::Continue;
+        }
+        if event.button == 0 {
+            if let Ok(mut state) = self.state.lock() {
+                if state.gui_window_dragging {
+                    let w = event.screen.rect[2];
+                    let h = event.screen.rect[3];
+                    let next = [
+                        state.gui_window_offset[0] + event.delta[0],
+                        state.gui_window_offset[1] + event.delta[1],
+                    ];
+                    state.gui_window_offset = gui::clamp_window_offset(w, h, next);
+                }
+            }
+        }
         mod_api::Flow::Cancel
     }
 
@@ -2125,6 +2188,13 @@ impl Hooks for SchematicHooks {
         _event: &mut mod_api::ClientTickPreEvent,
     ) {
         let mut state = self.state.lock().unwrap();
+        if state.close_screen_requested {
+            state.close_screen_requested = false;
+            state.gui_window_dragging = false;
+            if host.mod_screen() == Some(MOD_ID) {
+                host.mod_screen_close(MOD_ID);
+            }
+        }
         if !state.in_world {
             return;
         }
@@ -2335,7 +2405,6 @@ impl Hooks for SchematicHooks {
         let cube_capacity = usage.quad_capacity.saturating_sub(usage.quads) as usize / 6;
         let max_block_limit = instance_capacity.max(cube_capacity);
         let mut blocks: Vec<render::GhostBlockData> = Vec::new();
-        let mut huge_outline_blocks: Vec<render::GhostBlockData> = Vec::new();
         let mut lines: Vec<mod_api::WorldLine> = Vec::new();
         let mut active_ids: HashSet<Uuid> = HashSet::new();
         let mut block_sources = 0usize;
@@ -2393,23 +2462,6 @@ impl Hooks for SchematicHooks {
                         block_sources += 1;
                     }
                 }
-                if section_rendered
-                    && cfg.show_block_outline
-                    && placement.visible
-                    && placement.opacity > 0
-                {
-                    let index = renderer.ensure_render_index(&placement);
-                    huge_outline_blocks.extend(render::collect_placement_blocks_indexed(
-                        &placement,
-                        index,
-                        scan_cells,
-                        camera,
-                        frustum.as_ref(),
-                        GHOST_VIEW_DISTANCE,
-                        player_y,
-                        MAX_HUGE_OUTLINE_BLOCKS_PER_FRAME,
-                    ));
-                }
                 let show_origin = matches!(style, RenderStyle::OriginMarker)
                     || (cfg.show_origin_marker && !matches!(style, RenderStyle::RegionOutline));
                 if show_origin {
@@ -2444,27 +2496,6 @@ impl Hooks for SchematicHooks {
         drop(state);
         if !lines.is_empty() {
             let _ = event.draw.lines(&lines);
-        }
-        // Per-block edge outlines for both small placements (unplaced ghosts
-        // only) and huge section-mesh placements (all visible schematic
-        // blocks near the camera). Both share the frame's remaining line budget.
-        if cfg.show_block_outline {
-            let usage = event.draw.usage();
-            let mut remaining_lines = usage.line_capacity.saturating_sub(usage.lines) as usize;
-            if !blocks.is_empty() && remaining_lines > 0 {
-                let outlines = render::unplaced_block_outline_lines(&blocks, remaining_lines);
-                if !outlines.is_empty() {
-                    remaining_lines = remaining_lines.saturating_sub(outlines.len());
-                    let _ = event.draw.lines(&outlines);
-                }
-            }
-            if !huge_outline_blocks.is_empty() && remaining_lines > 0 {
-                let outlines =
-                    render::block_outline_lines(&huge_outline_blocks, remaining_lines, true);
-                if !outlines.is_empty() {
-                    let _ = event.draw.lines(&outlines);
-                }
-            }
         }
         if blocks.is_empty() {
             return;

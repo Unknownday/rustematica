@@ -2,6 +2,18 @@
 
 All notable changes to Rustematica are documented here.
 
+## [1.2.1] - 2026-12-24
+
+### Added
+- **Floating menu window**: the mod menu is no longer full-screen. It opens as a centred draggable window (~371 x 208 GUI pixels at the default 427 x 240 GUI scale) over a dimmed world, with a title bar, close button (`X`) and the same six tabs inside; the window position is clamped on screen while dragging.
+- **Block outline on every block**: when `Block outline` is enabled, every visible schematic block of both small and huge placements is outlined. Outlines are baked into the section-mesh scene as thin strips around each exposed model face (offset outward, section-boundary strips moved to the neighbouring section), so they cover the whole build instead of being capped by the 4,096-line per-frame budget or limited to unplaced blocks. Toggling the option rebuilds the scene with the usual debounced remesh.
+
+### Fixed
+- Schemas tab header no longer overlaps the Import/Open folder buttons in the narrower floating window; footer text shortened to fit.
+
+### Tests
+- 144 unit tests passing (2 ignored).
+
 ## [1.2.0] - 2026-12-24
 
 ### Added

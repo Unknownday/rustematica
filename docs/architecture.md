@@ -19,7 +19,7 @@ render/
   block_models.rs   runtime blockstate/model resolver for small placements
   index.rs          spatial render index (16³ sections) for small placements
   section_geometry.rs  huge-placement full-detail textured chunk-section quads (Litematica-style)
-  lod.rs            legacy/coarse LOD helpers retained from earlier experiments (unused by 1.2.0 rendering)
+  lod.rs            legacy/coarse LOD helpers retained from earlier experiments (unused by 1.2.1 rendering)
   overlays.rs       origin marker, region outline, selection/box lines
   baked.rs          status alpha/colours and tint helpers
 schema_files.rs     file picker (worker thread), import copy with collision handling, open schemas folder
@@ -53,8 +53,9 @@ version_compat.rs   host-independent aliases + runtime default-state normalizati
 - `ModState` holds loaded schematics, placements (`RwLock<Placement>`), comparison cache, selection points, UI state and persistent storage handle.
 - Global storage lives in `%APPDATA%\rustematica\` (`state.json` for global prefs, `config.json`, `schemas/`, `schema_index.json`); put `.litematic`/`.schem` files into `%APPDATA%\rustematica\schemas\` or use **Import...**. The folder is auto-refreshed about every 2 s while in a world (file snapshot is kept in `ModState::schema_file_stamps`). Legacy `%APPDATA%\rustematic\` and `%APPDATA%\horizon_schematic\` data is copied once on first launch.
 - Placements and selections are per-world: `client_level_load` resolves the world folder from `client_session().client_server().save_folder` and `instance_dir()` and stores them in `<world>/rustematica/schematics.json` (shown in Settings as `World schematics`). External servers without a save folder use `%APPDATA%\rustematica\worlds\<server>-<hash>\rustematica\schematics.json`. Global `state.json` writes no placements; old global placements are migrated once into the first opened world. World change flushes and clears placements in `client_level_unload` / `exit_world`, so nothing carries between worlds.
+- The menu is a centred draggable floating window (`gui.rs::window_rect`, ~371 x 208 GUI pixels at 427 x 240) over a dimmed world; the title bar drags the window (`screen_mouse_dragged_pre`, clamped on screen) and the X button/ESC closes it.
 - `render/preview.rs` rasterises the selected schematic isometrically (orthographic projection, software z-buffer, game `block_state_map_color` colours, 160Г—160 RGBA, up to 24,000 blocks) into `ModState::preview_cache`; `client_tick_pre` uploads it to the HUD atlas slot `horizon/modimage` when the Schemas tab is open and `render_gui` draws it with one `DrawContext::sprite` call.
-- Block outlines in `render/ghost.rs::block_outline_lines`: small placements outline unplaced ghost blocks; huge section-mesh placements collect their nearest visible blocks via the spatial index (`MAX_HUGE_OUTLINE_BLOCKS_PER_FRAME`) and outline every non-air block with `SCHEMATIC_OUTLINE_WIDTH` lines, sharing the frame's remaining line budget. Status outline colours apply when Compare is on (Match is always highlighted), otherwise the neutral schematic blue is used.
+- Block outlines are baked into the section-mesh snapshot (`render/section_geometry.rs`) for every placement when `show_block_outline` is on: each exposed model face gets four thin opaque strips offset 0.008 blocks outward (section-boundary strips move to the neighbouring section so every corner stays inside 0..16). This covers all visible blocks of both small and huge placements without the per-view 4,096-line limit; toggling the option triggers the same debounced remesh as other scene changes. Status outline colours apply when Compare is on (Match is always highlighted), otherwise the neutral schematic blue is used. The old `render/ghost.rs::block_outline_lines` helper remains for tests/compatibility.
 
 ## License
 
