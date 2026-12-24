@@ -2,7 +2,7 @@
 
 <img src="icon.png" alt="Rustematica icon" width="128" align="right">
 
-**Version 1.1.1** · Native Rust port of Litematica for Horizon (Minecraft Java Edition 26.4.1)
+**Version 1.3.0** · Native Rust port of Litematica for Horizon (Minecraft Java Edition 26.4.1)
 
 **English** | **Русский**
 
@@ -22,6 +22,9 @@ It loads Litematica (`.litematic`) and Sponge (`.schem` v2/v3) schematics, rende
 - **Minecraft Java Edition 1.20–26.4.1 schematics**: all releases are supported: 1.20, 1.20.1, 1.20.2, 1.20.3, 1.20.4, 1.20.5, 1.20.6, 1.21, 1.21.1, 1.21.2, 1.21.3, 1.21.4, 1.21.5, 1.21.6, 1.21.7, 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.1.1, 26.1.2, 26.2, 26.3, 26.4.1. Renamed blocks and changed block-state properties are normalized automatically on load.
 - **Auto-refresh from the schemas folder**: new, changed and deleted `.litematic` / `.schem` files in `%APPDATA%\rustematica\schemas\` are detected automatically about every 2 seconds. New schematics appear in the list, changed files reload and update existing placements in place (their comparison cache resets), and deleted files unload their schematics and placements. Failed reloads keep the previous cached schema and show the error in the status bar.
 - **Import from the Schemas tab**: the **Import...** button opens the system file dialog; the chosen `.litematic` / `.schem` file is copied into `%APPDATA%\rustematica\schemas\` (never overwriting an existing different file — it gets a ` (2)` suffix), loaded immediately and selected for **Add placement**. **Open folder** opens the schemas folder in the desktop file manager.
+- **Schematic preview in the menu**: selecting a schema on the **Schemas** tab shows an isometric preview of it in the right-side panel, coloured from the running game's block map colours; the preview bitmap is rendered once, cached and uploaded through `mod_image`, so it costs one sprite draw per frame.
+- **Block outline toggle**: the **Settings** tab has a dedicated **Block outline: ON/OFF** button. It draws thin edge outlines around schematic blocks: every visible schematic block of both small and huge placements, drawn as thin section-mesh strips around each exposed face (status colours when Compare is on, neutral light blue when Compare is off).
+- **Per-world placements**: placed schematics and selections are stored with the world in `<world>/rustematica/schematics.json` (`saves/<world folder>/rustematica/schematics.json` in singleplayer, per-server files under `%APPDATA%\rustematica\worlds\` for external servers). Placements do not carry over between worlds; existing global placements are migrated once into the first world opened after updating.
 - **Litematica-style full-detail rendering for huge schematics**: placements larger than 512 blocks are rendered by adding every exposed block face to chunk section meshes (`add_section_geometry`), using the player's own block models and sprites (`block_sprites`): real textures, biome tints, multi-layer faces (grass sides), snow layers as thin slabs, torches as their real cuboid models, no downsampling and no missing blocks. This is the same chunk-section rendering model Litematica uses. Huge section-mesh placements are rendered in the terrain pass within loaded chunks (render distance) as solid textured blocks; Horizon's section quads blend by texture alpha only, so the placement opacity setting is not applied to them.
 - **Small placements (≤512 blocks)** keep the per-frame textured model-instance path (`draw_model_instances`): placement opacity and status colour are applied per face, translucent models are depth-tested and sorted far-to-near by the engine.
 - **Smooth on huge schematics**: a per-placement spatial render index feeds the small-placement path; huge placement meshes are cached as an immutable per-section snapshot and rebuilt only when schematic/placement/comparison state changes (debounced). Automatic world verification advances in small steps across ticks instead of freezing on long full scans; manual Verify stays synchronous.
@@ -31,14 +34,16 @@ It loads Litematica (`.litematic`) and Sponge (`.schem` v2/v3) schematics, rende
 - **Easy Place**: right-click or hold right-click a face next to a missing block; Rustematica selects the right hotbar slot automatically, or swaps the item from the main inventory into the selected slot via a normal menu click. If the item is missing from the inventory it stays enabled, shows a hint and waits. Placement uses the normal player `key.use` action.
 - **Schematic creation**: select two corners with `G`/`H` (or `/rustematica sel1 x y z`, `/rustematica sel2 x y z`) and run `/rustematica save-schema <name>`. Saves a `.litematic` with full block states (stairs facing/half/shape, slabs type/waterlogged, glass, panes, carpets, tripwire, etc.), atomic writes, overwrite confirmation and `.bak` backups. Unloaded chunks are refused unless `export_unloaded_mode=1`.
 - **Materials list**: totals, found and missing counts for the current placement or selected schema.
-- **Six-tab GUI** (Schemas, Places, Layers, Verify, Mats, Settings) with scrolling and persistent settings.
+- **Six-tab floating window** (Schemas, Places, Layers, Verify, Mats, Settings): a centred, draggable panel (not full-screen) with a dimmed world around it, close button, scrolling and persistent settings. The window is enlarged to ~410 × 224 GUI pixels at the default screen size (clamped to 320..600 × 206..400 and kept inside the screen) so all six control rows of the Places tab fit.
+- **Long-hover tooltips**: hovering a button, tab, list row or stepper for 650 ms shows a help box explaining what the control does (including disabled buttons, which explain how to enable them). Moving to another control, clicking or leaving the window hides the tooltip and restarts the delay; long descriptions wrap to the screen width.
+- **Russian localization of the menu**: every tab, button, row, hint, status message and preview label has a Russian translation. With `"language": "auto"` in `%APPDATA%\rustematica\config.json` (the default) the menu follows the game language; `"en"` or `"ru"` force a language, and the **Language: RU / Язык: EN** button on the **Settings** tab switches it immediately.
 - **Rebindable hotkeys** under `Settings → Controls → Rustematica`.
 - **Chat commands** `/rustematica ...` and alias `/rtm ...`.
-- **Localization**: `en_us` and `ru_ru`.
+- **Localization**: full English/Russian interface plus `en_us`/`ru_ru` keybind and mod metadata files.
 
 ### Installation
 
-1. Install `rustematica.hmod` (in `dist/rustematica-1.1.1.hmod`) into the launcher's `horizon-native-mods` folder.
+1. Install `rustematica.hmod` (in `dist/rustematica-1.3.0.hmod`) into the launcher's `horizon-native-mods` folder.
 2. Build and trust the native code with Horizon Launcher 0.2.117:
    ```sh
    horizon-launcher native-build --trust-native-code --version nightly-2026-12-23-fe2aeab <path-to-this-folder>
@@ -57,13 +62,13 @@ The mod compiles against the Horizon native SDK (`horizon-mod-api`). In the deve
 cargo test
 ```
 
-The automated suite covers 134 tests (format/NBT/litematic/sponge parsing, capture, placements/layers, verification, materials, models, section geometry, schema import/copy/collision handling, GUI layout/buttons, persistence and migration, commands, integration). Release package contents:
+The automated suite covers 153 tests (format/NBT/litematic/sponge parsing, capture, placements/layers, verification, materials, models, section geometry, schema import/copy/collision handling, GUI layout/buttons/preview, schematic preview rasterisation, huge block outlines, per-world persistence and legacy migration, commands, integration). Release package contents:
 
 ```text
 horizon-mod.toml, icon.png, Cargo.toml, Cargo.lock, LICENSE, README.md, assets/**, src/**
 ```
 
-The built release artifact is `dist/rustematica-1.1.1.hmod`.
+The built release artifact is `dist/rustematica-1.3.0.hmod`.
 
 ### Removal
 
@@ -112,7 +117,7 @@ See [docs/user-guide.md](docs/user-guide.md) for the full guide and [docs/archit
 
 ```text
 rustematica/
-├── horizon-mod.toml          # mod manifest (id rustematica, version 1.1.1, Horizon pins)
+├── horizon-mod.toml          # mod manifest (id rustematica, version 1.3.0, Horizon pins)
 ├── Cargo.toml / Cargo.lock   # Rust package and pinned dependencies
 ├── icon.png                  # mod icon (512×512)
 ├── README.md                 # English + Russian documentation
@@ -163,14 +168,16 @@ Rustematica is a native Rust port of **Litematica** by **masa** (reference sourc
 - **Easy Place**: нажмите или удерживайте ПКМ по грани рядом с отсутствующим блоком — мод сам выберет слот хотбара или перенесёт предмет из основного инвентаря в выбранный слот обычным menu-кликом `Swap`. Если предмета нет в инвентаре, Easy Place остаётся включённым и ждёт. Установка идёт штатным действием игрока `key.use`.
 - **Создание схем**: выделите два угла клавишами `G`/`H` (или `/rustematica sel1 x y z`, `/rustematica sel2 x y z`) и выполните `/rustematica save-schema <name>`. Схема сохраняется в `.litematic` с полными состояниями блоков (ступеньки: facing/half/shape; плиты: type/waterlogged; стекло/панели, ковры, нити/tripwire и др.), атомарной записью, подтверждением перезаписи и `.bak`-копией. Незагруженные чанки отклоняются, если не включён `export_unloaded_mode=1`.
 - **Список материалов**: всего/найдено/не хватает для текущего размещения или выбранной схемы.
-- **GUI из 6 вкладок** (Schemas, Places, Layers, Verify, Mats, Settings) с прокруткой и сохранением настроек.
+- **GUI из 6 вкладок** (Схемы, Размещения, Слои, Проверка, Материалы, Настройки) с прокруткой и сохранением настроек. Окно увеличено до ~410 × 224 GUI-пикселей при стандартном размере экрана (ограничено 320..600 × 206..400 и всегда остаётся в пределах экрана), поэтому все шесть рядов кнопок вкладки «Размещения» помещаются целиком.
+- **Всплывающие подсказки при долгом наведении**: если задержать курсор на кнопке, вкладке, строке списка или регуляторе на 650 мс, появляется окно помощи с описанием действия (в том числе для недоступных кнопок — с пояснением, что нужно сделать). При переходе на другой элемент, клике или уходе курсора подсказка скрывается и задержка начинается заново; длинный текст переносится по ширине экрана.
+- **Русская локализация меню**: переведены все вкладки, кнопки, строки, подсказки, статусные сообщения и подписи превью. При `"language": "auto"` в `%APPDATA%\rustematica\config.json` (по умолчанию) язык меню следует за языком игры; значения `"en"` и `"ru"` задают язык принудительно, а кнопка **Language: RU / Язык: EN** на вкладке **Настройки** переключает его сразу.
 - **Переназначаемые горячие клавиши** в `Settings → Controls → Rustematica`.
 - **Чат-команды** `/rustematica ...` и алиас `/rtm ...`.
-- **Локализация**: `en_us` и `ru_ru`.
+- **Локализация**: полный русский/английский интерфейс, а также файлы `en_us`/`ru_ru` для клавиш и метаданных мода.
 
 ### Установка
 
-1. Установите `rustematica.hmod` (в `dist/rustematica-1.1.1.hmod`) в папку `horizon-native-mods`.
+1. Установите `rustematica.hmod` (в `dist/rustematica-1.3.0.hmod`) в папку `horizon-native-mods`.
 2. Соберите и доверьте native-код через Horizon Launcher 0.2.117:
    ```sh
    horizon-launcher native-build --trust-native-code --version nightly-2026-12-23-fe2aeab <путь-к-папке>
@@ -189,7 +196,7 @@ Rustematica is a native Rust port of **Litematica** by **masa** (reference sourc
 cargo test
 ```
 
-Автоматический набор — 134 теста (форматы/NBT/litematic/sponge, сохранение схем, размещения/слои, проверка мира, материалы, модели, геометрия секций, импорт/копирование/коллизии схем, вёрстка GUI и кнопки, сохранение состояния и миграция, команды, интеграционный тест). Состав релизного пакета `.hmod`: `dist/rustematica-1.1.1.hmod` (`horizon-mod.toml`, `icon.png`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `assets/**`, `src/**`).
+Автоматический набор — 153 теста (форматы/NBT/litematic/sponge, сохранение схем, размещения/слои, проверка мира, материалы, модели, геометрия секций, импорт/копирование/коллизии схем, вёрстка GUI и кнопки, сохранение состояния и миграция, команды, интеграционный тест). Состав релизного пакета `.hmod`: `dist/rustematica-1.3.0.hmod` (`horizon-mod.toml`, `icon.png`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `assets/**`, `src/**`).
 
 ### Удаление
 

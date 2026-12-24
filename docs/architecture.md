@@ -19,14 +19,15 @@ render/
   block_models.rs   runtime blockstate/model resolver for small placements
   index.rs          spatial render index (16³ sections) for small placements
   section_geometry.rs  huge-placement full-detail textured chunk-section quads (Litematica-style)
-  lod.rs            legacy/coarse LOD helpers retained from earlier experiments (unused by 1.1.1 rendering)
+  lod.rs            legacy/coarse LOD helpers retained from earlier experiments (unused by 1.3.0 rendering)
   overlays.rs       origin marker, region outline, selection/box lines
   baked.rs          status alpha/colours and tint helpers
 schema_files.rs     file picker (worker thread), import copy with collision handling, open schemas folder
 interaction/        Easy Place state, inventory helpers, reach
 editor/             schematic-only edit operations, undo/redo
 commands.rs         chat commands /rustematica and /rtm
-gui.rs              immediate-mode mod screen layout and rendering
+gui.rs              immediate-mode mod screen layout, tooltips and rendering
+i18n.rs             Russian/English UI strings and language resolution
 persistence.rs      atomic JSON/state/config/schema storage
 version_compat.rs   host-independent aliases + runtime default-state normalization
 ```
@@ -51,7 +52,13 @@ version_compat.rs   host-independent aliases + runtime default-state normalizati
 - Hooks run on the game/render threads and synchronize through `Arc<Mutex<...>>` / `Arc<RwLock<...>>`. The section scene is published as `Arc<SectionScene>` behind a global `RwLock`; meshing workers only clone the `Arc` and read it, never call back into mod state.
 - The schema file dialog runs on a short-lived worker thread and communicates its result through a static slot drained by `client_tick_pre`.
 - `ModState` holds loaded schematics, placements (`RwLock<Placement>`), comparison cache, selection points, UI state and persistent storage handle.
-- Storage lives in `%APPDATA%\rustematica\` (`state.json`, `config.json`, `schemas/`, `schema_index.json`); put `.litematic`/`.schem` files into `%APPDATA%\rustematica\schemas\` or use **Import...**. The folder is auto-refreshed about every 2 s while in a world (file snapshot is kept in `ModState::schema_file_stamps`). Legacy `%APPDATA%\rustematic\` and `%APPDATA%\horizon_schematic\` data is copied once on first launch.
+- Global storage lives in `%APPDATA%\rustematica\` (`state.json` for global prefs, `config.json`, `schemas/`, `schema_index.json`); put `.litematic`/`.schem` files into `%APPDATA%\rustematica\schemas\` or use **Import...**. The folder is auto-refreshed about every 2 s while in a world (file snapshot is kept in `ModState::schema_file_stamps`). Legacy `%APPDATA%\rustematic\` and `%APPDATA%\horizon_schematic\` data is copied once on first launch.
+- Placements and selections are per-world: `client_level_load` resolves the world folder from `client_session().client_server().save_folder` and `instance_dir()` and stores them in `<world>/rustematica/schematics.json`. External servers without a save folder use `%APPDATA%\rustematica\worlds\<server>-<hash>\rustematica\schematics.json`. Global `state.json` writes no placements; old global placements are migrated once into the first opened world. World change flushes and clears placements in `client_level_unload` / `exit_world`, so nothing carries between worlds.
+- The menu is a centred draggable floating window (`gui.rs::window_rect`, ~411 x 224 GUI pixels at the default 427 x 240, clamped to 320..600 x 206..400) over a dimmed world; the title bar drags the window (`screen_mouse_dragged_pre`, clamped on screen) and the X button/ESC closes it. The window is built from one `build_layout` pass that serves drawing, hit testing and tooltip hit testing.
+- **Localization** (`src/i18n.rs`): `Lang::{En, Ru}` plus `pick`/`either` helpers translate every menu string, control label, hint and status message in `gui.rs` and `lib.rs`. `config.json` stores `language` (`auto`, `en`, `ru`); on world load (`client_level_load`) and whenever the screen opens, `refresh_ui_language` resolves `auto` from `client_session().client_language()` and falls back to English. `client_setup` cannot reach the session (Setup phase) and only applies the configured `en`/`ru` override (`refresh_ui_language_from_config`). `GuiAction::ToggleLanguage` toggles the effective language, persists `en`/`ru` and updates the status line. Static keybind/lang metadata stays in `assets/rustematica/lang/`.
+- **Long-hover tooltips**: `screen_render_post` calls `update_gui_hover`, which records the actionable element under the cursor and the time the hover started (`ModState::ui_hover_action` / `ui_hover_since`, including disabled buttons). After `TOOLTIP_DELAY_MS` (650 ms) `render_gui` draws `tooltip_text(lang, action)` wrapped to the screen width (`wrap_tooltip`) in a bordered box clamped inside the screen (`tooltip_rect`); changing control, clicking or leaving the window resets the timer.
+- `render/preview.rs` rasterises the selected schematic isometrically (orthographic projection, software z-buffer, game `block_state_map_color` colours, 160x160 RGBA, up to 1,000,000 blocks (the full 47k-block 2b2t-jesus statue is rendered)) into `ModState::preview_cache`; `client_tick_pre` uploads it to the HUD atlas slot `horizon/modimage` when the Schemas tab is open and `render_gui` draws it with one `DrawContext::sprite` call.
+- Block outlines are baked into the section-mesh snapshot (`render/section_geometry.rs`) for every placement when `show_block_outline` is on: each exposed model face gets four thin opaque strips offset 0.008 blocks outward (section-boundary strips move to the neighbouring section so every corner stays inside 0..16). This covers all visible blocks of both small and huge placements without the per-view 4,096-line limit; toggling the option triggers the same debounced remesh as other scene changes. Status outline colours apply when Compare is on (Match is always highlighted), otherwise the neutral schematic blue is used. The old `render/ghost.rs::block_outline_lines` helper remains for tests/compatibility.
 
 ## License
 

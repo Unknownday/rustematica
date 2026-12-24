@@ -9,12 +9,16 @@ use crate::compare::report::ComparisonReport;
 use crate::compare::scan::{ScanProgress, ScannedCell};
 use crate::config::ConfigState;
 use crate::editor::history::History;
+use crate::gui::GuiAction;
+use crate::i18n::Lang;
 use crate::interaction::easy_place::EasyPlaceState;
 use crate::json::{parse_json, Json};
 use crate::material_list::MaterialList;
 use crate::placement::placement::{ComparisonMode, LayerMode, Placement, PlacementMode, RenderStyle};
 use crate::placement::selection::SelectionArea;
-use crate::persistence::{FileStorage, SavedState, SchemaIndex, SchemaIndexEntry};
+use crate::persistence::{
+    load_state_file, save_state_file, FileStorage, SavedState, SchemaIndex, SchemaIndexEntry,
+};
 use crate::schematic::litematic::Schematic;
 use crate::schematic::transform::{LocalBlockPos, Mirror, Rotation};
 
@@ -139,6 +143,14 @@ pub struct ModState {
     pub world_id: Option<WorldId>,
     /// Storage.
     pub storage: FileStorage,
+    /// Per-world state file (`<world>/rustematica/schematics.json`), set on
+    /// world load; `None` outside a world. Placements and selections never go
+    /// into the global `state.json`.
+    pub world_state_file: Option<PathBuf>,
+    /// Human-readable world label for the settings/status line.
+    pub world_label: Option<String>,
+    /// Cached isometric preview of the selected schema for the Schemas tab.
+    pub preview_cache: Option<crate::render::preview::PreviewCache>,
     /// Индекс схем.
     pub schema_index: SchemaIndex,
     /// Отпечатки файлов схем, загруженных из `schemas/` (для авто-обновления).
@@ -167,6 +179,19 @@ pub struct ModState {
     pub current_tab: usize,
     /// Прокрутка списков GUI по вкладкам.
     pub ui_scroll: [usize; 6],
+    /// Offset of the floating mod window from the screen centre (GUI pixels).
+    pub gui_window_offset: [f32; 2],
+    /// True while the floating window title bar is being dragged.
+    pub gui_window_dragging: bool,
+    /// Effective UI language (config override or the game's own language).
+    pub ui_language: Lang,
+    /// Actionable element currently under the mouse, for long-hover tooltips.
+    pub ui_hover_action: Option<GuiAction>,
+    /// Start time of the current hover (tooltip appears after a delay).
+    pub ui_hover_since: Option<std::time::Instant>,
+    /// Set by the window close button; handled on the next client tick where
+    /// the host is mutable.
+    pub close_screen_requested: bool,
     /// Последнее информационное сообщение для статус-бара.
     pub status_message: Option<String>,
     /// Счётчик тиков для фонового обновления проверки мира.
@@ -305,6 +330,9 @@ impl ModState {
             selected_schema: None,
             world_id: None,
             storage,
+            world_state_file: None,
+            world_label: None,
+            preview_cache: None,
             schema_index,
             schema_file_stamps: BTreeMap::new(),
             schema_refresh_tick_counter: 0,
@@ -319,6 +347,12 @@ impl ModState {
             state_dirty: false,
             current_tab: 0,
             ui_scroll: [0; 6],
+            gui_window_offset: [0.0, 0.0],
+            gui_window_dragging: false,
+            ui_language: Lang::En,
+            ui_hover_action: None,
+            ui_hover_since: None,
+            close_screen_requested: false,
             status_message: None,
             verify_tick_counter: 0,
             auto_verify_progress: None,
@@ -845,6 +879,12 @@ impl ModState {
         }
     }
 
+    /// Установить файл состояния текущего мира (вызывается при загрузке мира).
+    pub fn set_world_state(&mut self, state_file: Option<PathBuf>, label: Option<String>) {
+        self.world_state_file = state_file;
+        self.world_label = label;
+    }
+
     /// Войти в мир.
     pub fn enter_world(&mut self, world_id: WorldId, dimension: &str) {
         self.world_id = Some(world_id);
@@ -856,6 +896,13 @@ impl ModState {
     pub fn exit_world(&mut self) {
         self.world_id = None;
         self.in_world = false;
+        self.gui_window_dragging = false;
+        self.ui_hover_action = None;
+        self.ui_hover_since = None;
+        self.close_screen_requested = false;
+        self.world_state_file = None;
+        self.world_label = None;
+        self.preview_cache = None;
         self.placements.clear();
         self.comparisons.clear();
         self.auto_verify_progress = None;
@@ -874,42 +921,86 @@ impl ModState {
 
     // ─── Сохранение/загрузка размещений и выделений ───
 
-    /// Сохранить состояние мода в `state.json`.
+    /// Сохранить состояние мода: размещения и выделения — в файл текущего
+    /// мира (`<world>/rustematica/schematics.json`), глобальные настройки и
+    /// конфиг — в `config.json` / `state.json`. В глобальный `state.json`
+    /// размещения не пишутся, чтобы они не переносились между мирами.
     pub fn save_persistent_state(&mut self) -> bool {
-        let mut state = SavedState {
+        let config = self.config.get();
+        let mut world_state = SavedState {
             config_version: 1,
-            last_opened: self.config.get().last_opened,
+            last_opened: config.last_opened,
             selections: self.selections.iter().map(SelectionArea::encode).collect(),
             ..Default::default()
         };
         for p in &self.placements {
             if let Ok(placement) = p.read() {
                 let schema_name = self.schema_key_of(&placement.schematic);
-                state
+                world_state
                     .placements
                     .insert(placement.id.to_string(), encode_placement(&placement, &schema_name));
             }
         }
-        state.ui_preferences.insert(
+        world_state.ui_preferences.insert(
             "current_placement".to_string(),
             self.current_placement.map(|u| u.to_string()).unwrap_or_default(),
         );
-        state.ui_preferences.insert(
+        world_state.ui_preferences.insert(
             "selected_schema".to_string(),
             self.selected_schema.clone().unwrap_or_default(),
         );
-        let ok = self.storage.save_state(&state);
-        let _ = self.storage.save_config(&self.config.get());
+        let world_ok = match &self.world_state_file {
+            Some(path) => save_state_file(path, &world_state),
+            None => true,
+        };
+        // Global state only carries prefs that are not world placements.
+        let mut global_state = SavedState {
+            config_version: 1,
+            last_opened: config.last_opened,
+            ..Default::default()
+        };
+        global_state.ui_preferences.insert(
+            "selected_schema".to_string(),
+            self.selected_schema.clone().unwrap_or_default(),
+        );
+        let global_ok = self.storage.save_state(&global_state);
+        let config_ok = self.storage.save_config(&config);
+        let ok = world_ok && global_ok && config_ok;
         self.state_dirty = !ok;
         ok
     }
 
-    /// Загрузить сохранённые размещения и выделения из `state.json`.
+    /// Загрузить сохранённые размещения и выделения текущего мира.
     /// Возвращает количество восстановленных размещений.
     /// Повторный вызов безопасен: прежние загруженные размещения заменяются,
     /// дубликаты не появляются (client_setup + client_level_load).
+    ///
+    /// Если файла мира ещё нет, а в старом глобальном `state.json` остались
+    /// размещения/выделения (версии до per-world сохранения), они один раз
+    /// переносятся в первый открытый мир и удаляются из глобального файла.
     pub fn restore_persistent_state(&mut self) -> usize {
-        let state = self.storage.load_state();
+        let global_state = self.storage.load_state();
+        let state = match self.world_state_file.clone() {
+            Some(path) if path.exists() => load_state_file(&path),
+            Some(path) => {
+                if !global_state.placements.is_empty() || !global_state.selections.is_empty() {
+                    let migrated = global_state.clone();
+                    let _ = save_state_file(&path, &migrated);
+                    let cleared = SavedState {
+                        config_version: global_state.config_version,
+                        last_opened: global_state.last_opened,
+                        placements: BTreeMap::new(),
+                        selections: Vec::new(),
+                        ui_preferences: global_state.ui_preferences.clone(),
+                    };
+                    let _ = self.storage.save_state(&cleared);
+                    migrated
+                } else {
+                    SavedState::default()
+                }
+            }
+            None => SavedState::default(),
+        };
         self.placements.clear();
         self.comparisons.clear();
         self.auto_verify_progress = None;
@@ -959,11 +1050,19 @@ impl ModState {
                 }
             }
         }
-        if let Some(name) = state.ui_preferences.get("selected_schema") {
-            if !name.is_empty() {
-                if let Some(key) = self.find_schema_key(name) {
-                    self.selected_schema = Some(key);
-                }
+        let selected_pref = state
+            .ui_preferences
+            .get("selected_schema")
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                global_state
+                    .ui_preferences
+                    .get("selected_schema")
+                    .filter(|name| !name.is_empty())
+            });
+        if let Some(name) = selected_pref {
+            if let Some(key) = self.find_schema_key(name) {
+                self.selected_schema = Some(key);
             }
         }
         restored
@@ -1196,6 +1295,8 @@ mod tests {
         let dir = temp_dir("persist");
         let mut state = ModState::new();
         state.set_storage(dir.clone());
+        let world_state = crate::persistence::world_state_path(&dir.join("worlds").join("world_a"));
+        state.set_world_state(Some(world_state.clone()), Some("world_a".into()));
         let bytes = sample_schematic().to_litematic().unwrap();
         state.storage.write_schema_file("house", &bytes);
         let (_, schema) = state.load_schematic_named("house").unwrap();
@@ -1229,9 +1330,12 @@ mod tests {
         });
         assert!(state.save_persistent_state());
 
+        assert!(world_state.exists(), "per-world schematics.json must exist");
+
         // Fresh state restores from disk.
         let mut other = ModState::new();
         other.set_storage(dir.clone());
+        other.set_world_state(Some(world_state.clone()), Some("world_a".into()));
         assert_eq!(other.config.get().ghost_opacity, 77);
         let restored = other.restore_persistent_state();
         assert_eq!(restored, 1);
@@ -1257,6 +1361,92 @@ mod tests {
         assert!(!p.visible);
         assert_eq!(p.placement_mode, PlacementMode::Crosshair);
         assert!(!p.moving);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn placements_are_isolated_per_world() {
+        let dir = temp_dir("world_isolation");
+        let mut state = ModState::new();
+        state.set_storage(dir.clone());
+        let bytes = sample_schematic().to_litematic().unwrap();
+        state.storage.write_schema_file("house", &bytes);
+        state.load_schematic(&bytes, "house.litematic").unwrap();
+        let world_a = crate::persistence::world_state_path(&dir.join("worlds").join("a"));
+        let world_b = crate::persistence::world_state_path(&dir.join("worlds").join("b"));
+        state.set_world_state(Some(world_a.clone()), Some("a".into()));
+        state.dimension = "minecraft:overworld".into();
+        let id = state
+            .add_placement("house", LocalBlockPos::new(10, 64, 20))
+            .unwrap();
+        assert!(state.save_persistent_state());
+        assert!(world_a.exists());
+        assert!(!world_b.exists());
+        // Global state.json must not carry placements between worlds.
+        let global = state.storage.load_state();
+        assert!(global.placements.is_empty());
+
+        // Another world starts empty even though the global storage folder is shared.
+        let mut other = ModState::new();
+        other.set_storage(dir.clone());
+        other.set_world_state(Some(world_b.clone()), Some("b".into()));
+        let restored_b = other.restore_persistent_state();
+        assert_eq!(restored_b, 0);
+        assert!(other.placements.is_empty());
+        assert_eq!(other.current_placement, None);
+        assert!(!world_b.exists());
+
+        // Re-entering the first world brings its placement back.
+        let mut again = ModState::new();
+        again.set_storage(dir.clone());
+        again.set_world_state(Some(world_a.clone()), Some("a".into()));
+        assert_eq!(again.restore_persistent_state(), 1);
+        assert_eq!(again.current_placement, Some(id));
+        assert_eq!(
+            again.current_placement_clone().unwrap().origin,
+            LocalBlockPos::new(10, 64, 20)
+        );
+        // Loading without an active world file never reads global placements.
+        let mut no_world = ModState::new();
+        no_world.set_storage(dir.clone());
+        assert_eq!(no_world.restore_persistent_state(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_global_placements_migrate_only_into_first_world() {
+        let dir = temp_dir("world_migration");
+        let mut legacy = ModState::new();
+        legacy.set_storage(dir.clone());
+        let bytes = sample_schematic().to_litematic().unwrap();
+        legacy.storage.write_schema_file("house", &bytes);
+        let (_, schema) = legacy.load_schematic_named("house").unwrap();
+        let placement = Placement::new(schema, LocalBlockPos::new(1, 60, 2));
+        let id = placement.id;
+        // Old versions wrote placements into the global state.json.
+        let mut old_global = SavedState {
+            config_version: 1,
+            ..Default::default()
+        };
+        old_global
+            .placements
+            .insert(id.to_string(), encode_placement(&placement, "house"));
+        legacy.storage.save_state(&old_global);
+
+        let world_a = crate::persistence::world_state_path(&dir.join("worlds").join("a"));
+        let world_b = crate::persistence::world_state_path(&dir.join("worlds").join("b"));
+        let mut first = ModState::new();
+        first.set_storage(dir.clone());
+        first.set_world_state(Some(world_a.clone()), Some("a".into()));
+        assert_eq!(first.restore_persistent_state(), 1);
+        assert!(world_a.exists(), "legacy placements saved into first world file");
+        // The global copy is cleared, so a second world does not inherit it.
+        assert!(first.storage.load_state().placements.is_empty());
+        let mut second = ModState::new();
+        second.set_storage(dir.clone());
+        second.set_world_state(Some(world_b.clone()), Some("b".into()));
+        assert_eq!(second.restore_persistent_state(), 0);
+        assert!(!world_b.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

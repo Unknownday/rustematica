@@ -2,6 +2,51 @@
 
 All notable changes to Rustematica are documented here.
 
+## [1.3.0] - 2026-12-24
+
+### Added
+- **Russian localization of the mod menu**: every tab, button, row, hint, status line and preview label is translated into Russian (`src/i18n.rs`). The effective language follows the game language automatically when `config.json` has `"language": "auto"` (default), and `"en"` / `"ru"` override it. A `Language: RU` / `Язык: EN` button on the **Settings** tab switches the interface language immediately and saves the choice to `config.json`.
+- **Long-hover tooltips**: hovering an actionable control for 650 ms shows a localized help box describing what it does (all six tabs, every button and row, steppers, layer modes, movement, shifts, toggles, language switch, close button); disabled buttons explain what is needed to enable them. Moving to another control, clicking or leaving the window hides the tooltip and restarts the delay. The box wraps to the screen width and is clamped inside the screen.
+- **Larger floating menu**: the centred draggable window grew from ~371 x 208 to ~410 x 224 GUI pixels at the default screen size (clamped to 320..600 x 206..400 and kept inside the screen), with a compact 14 px placement button height so all rows of the **Places** tab fit without overflow.
+
+### Changed
+- Settings tab rows are laid out as three buttons per row (outline toggles, then Save state / Reload schemas / Language) so Russian and English labels are shown in full without truncation.
+- Removed the diagnostic info block from the bottom of the **Settings** tab (`Storage: ...`, `World schematics: ...`, `Schemas: ... | Placements: ... | In world: ... | Dimension: ...`, `Keys: ...`, `Defaults: ...`); the tab now contains only the mod's controls and summaries.
+
+### Tests
+- 153 unit tests passing (2 ignored); added tests for language detection/override, localized labels, tooltip coverage for every `GuiAction`, long-hover delay and reset, tooltip wrapping/clamping, Russian/English layout fit at the default window size and absence of the removed Settings diagnostic lines.
+
+## [1.2.2] - 2026-12-24
+
+### Fixed
+- **Full-schematic preview**: the isometric preview (`render/preview.rs`) no longer stops after 24,000 blocks in y-order, which cut off the upper half of tall builds such as the 47,363-block `2b2t-jesus` statue and showed only its base. The collection cap is now 1,000,000 blocks so the whole statue is drawn in the Schemas preview panel.
+
+### Tests
+- 145 unit tests passing (2 ignored); added a regression test with a 25,600-block build whose top layer was invisible under the old cap.
+
+## [1.2.1] - 2026-12-24
+
+### Added
+- **Floating menu window**: the mod menu is no longer full-screen. It opens as a centred draggable window (~371 x 208 GUI pixels at the default 427 x 240 GUI scale) over a dimmed world, with a title bar, close button (`X`) and the same six tabs inside; the window position is clamped on screen while dragging.
+- **Block outline on every block**: when `Block outline` is enabled, every visible schematic block of both small and huge placements is outlined. Outlines are baked into the section-mesh scene as thin strips around each exposed model face (offset outward, section-boundary strips moved to the neighbouring section), so they cover the whole build instead of being capped by the 4,096-line per-frame budget or limited to unplaced blocks. Toggling the option rebuilds the scene with the usual debounced remesh.
+
+### Fixed
+- Schemas tab header no longer overlaps the Import/Open folder buttons in the narrower floating window; footer text shortened to fit.
+
+### Tests
+- 144 unit tests passing (2 ignored).
+
+## [1.2.0] - 2026-12-24
+
+### Added
+- **Block outline toggle in the menu**: Settings tab now has a dedicated **Block outline: ON/OFF** button (`show_block_outline`). Besides the small-placement ghost edges it now also draws thin outlines around huge section-mesh schematic blocks near the camera (nearest blocks first, shared frame line budget, neutral light-blue colour with Compare off and status colours with Compare on).
+- **Schematic preview in the menu**: the Schemas tab reserves a right-side preview panel that shows an isometric z-buffered preview of the selected schematic, coloured from the running game's block map colours (`block_state_map_color`) and cached as one `horizon/modimage` upload (rebuilt only when the selected schema changes, re-uploaded after resource reloads).
+- **Per-world placements**: placed schematics and selections are saved in `<world>/rustematica/schematics.json` inside the world folder (local/integrated worlds) instead of the global `state.json`; opening another world no longer shows the previous world's placements. External servers get a per-server file under `%APPDATA%\rustematica\worlds\<server>-<hash>\rustematica\schematics.json` because they have no local world folder. Legacy global placements are migrated once into the first world opened after the update and cleared from global state.
+- Settings tab shows the current world-state file (`World schematics: ...`), and the world-ready status line shows the world label (`saves/<folder>` or `server <address>`).
+
+### Tests
+- 141 unit tests passing (2 ignored), including per-world isolation, one-time legacy migration, preview rasterisation, huge-outline generation and Schemas preview layout tests.
+
 ## [1.1.1] - 2026-12-24
 
 ### Fixed

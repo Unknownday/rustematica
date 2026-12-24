@@ -47,6 +47,14 @@ const SIDE_SHADE: [u32; 6] = [50, 100, 80, 80, 60, 60];
 /// night and in caves, like Litematica's schematic overlay.
 const GHOST_LIGHT: [u8; 2] = [15, 15];
 
+/// Outline strip width (in blocks) on each exposed schematic face.
+const OUTLINE_WIDTH_BLOCKS: f32 = 0.03;
+/// Outward offset of outline strips so they do not z-fight the textured face.
+const OUTLINE_OFFSET: f32 = 0.008;
+/// Neutral outline colour when comparison highlighting is off.
+const OUTLINE_NEUTRAL_RGB: [u8; 3] = [0x9F, 0xCB, 0xFF];
+const OUTLINE_UV: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+
 /// Default whole-face UV mapping (u along the side's first axis, v along its
 /// second) for flat fallback quads.
 const DEFAULT_UV: [f32; 6] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
@@ -425,6 +433,157 @@ pub struct SceneSource<'a> {
     pub placement: &'a Placement,
     pub scan_cells: Option<&'a [ScannedCell]>,
     pub player_world_y: Option<i32>,
+    /// Emit textured block faces (huge section-mesh placements).
+    pub faces: bool,
+    /// Emit block outline strips around exposed faces (Block outline toggle).
+    pub outline: bool,
+}
+
+fn bilinear(corners: &[[f32; 3]; 4], u: f32, v: f32) -> [f32; 3] {
+    let lerp = |a: [f32; 3], b: [f32; 3], t: f32| {
+        [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ]
+    };
+    let bottom = lerp(corners[0], corners[1], u);
+    let top = lerp(corners[3], corners[2], u);
+    lerp(bottom, top, v)
+}
+
+fn face_normal(corners: &[[f32; 3]; 4]) -> Option<[f32; 3]> {
+    let e1 = [
+        corners[1][0] - corners[0][0],
+        corners[1][1] - corners[0][1],
+        corners[1][2] - corners[0][2],
+    ];
+    let e2 = [
+        corners[3][0] - corners[0][0],
+        corners[3][1] - corners[0][1],
+        corners[3][2] - corners[0][2],
+    ];
+    let n = [
+        e1[1] * e2[2] - e1[2] * e2[1],
+        e1[2] * e2[0] - e1[0] * e2[2],
+        e1[0] * e2[1] - e1[1] * e2[0],
+    ];
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if len < 1.0e-6 {
+        return None;
+    }
+    Some([n[0] / len, n[1] / len, n[2] / len])
+}
+
+/// Push a quad into the section that actually contains it. Outline strips on
+/// a face lying on a section boundary stick slightly into the neighbouring
+/// section; shifting the section origin keeps every corner inside 0..16 as
+/// the engine requires.
+fn push_quad_clamped(
+    scene: &mut SectionScene,
+    mut origin: [i32; 3],
+    mut positions: [[f32; 3]; 4],
+    uvs: [[f32; 2]; 4],
+    color: u32,
+    light: [u8; 2],
+    translucent: bool,
+    sprite: Arc<str>,
+) {
+    for axis in 0..3 {
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        for p in &positions {
+            min = min.min(p[axis]);
+            max = max.max(p[axis]);
+        }
+        if min < 0.0 {
+            origin[axis] -= 16;
+            for p in &mut positions {
+                p[axis] += 16.0;
+            }
+        } else if max > 16.0 {
+            origin[axis] += 16;
+            for p in &mut positions {
+                p[axis] -= 16.0;
+            }
+        }
+    }
+    for p in &mut positions {
+        for c in p.iter_mut() {
+            *c = c.clamp(0.0, 16.0);
+        }
+    }
+    scene.push(
+        origin,
+        PreparedQuad {
+            sprite,
+            positions,
+            uvs,
+            color,
+            light,
+            translucent,
+        },
+    );
+}
+
+/// Emit four thin border strips around one model face (in block-local space).
+#[allow(clippy::too_many_arguments)]
+fn push_outline_face(
+    scene: &mut SectionScene,
+    origin: [i32; 3],
+    block_offset: [f32; 3],
+    corners: &[[f32; 3]; 4],
+    rgb: [u8; 3],
+    sprite: &Arc<str>,
+) {
+    let Some(normal) = face_normal(corners) else {
+        return;
+    };
+    let dist = |a: [f32; 3], b: [f32; 3]| {
+        let dx = a[0] - b[0];
+        let dy = a[1] - b[1];
+        let dz = a[2] - b[2];
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    };
+    let len_u = dist(corners[0], corners[1]);
+    let len_v = dist(corners[0], corners[3]);
+    if len_u < 1.0e-4 || len_v < 1.0e-4 {
+        return;
+    }
+    let wu = (OUTLINE_WIDTH_BLOCKS / len_u).clamp(0.002, 0.45);
+    let wv = (OUTLINE_WIDTH_BLOCKS / len_v).clamp(0.002, 0.45);
+    let strips: [(f32, f32, f32, f32); 4] = [
+        (0.0, 0.0, 1.0, wv),
+        (0.0, 1.0 - wv, 1.0, 1.0),
+        (0.0, wv, wu, 1.0 - wv),
+        (1.0 - wu, wv, 1.0, 1.0 - wv),
+    ];
+    let color = 0xFF00_0000u32
+        | (u32::from(rgb[0]) << 16)
+        | (u32::from(rgb[1]) << 8)
+        | u32::from(rgb[2]);
+    for (u0, v0, u1, v1) in strips {
+        let mut positions = [[0.0f32; 3]; 4];
+        let params = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)];
+        for (i, (u, v)) in params.into_iter().enumerate() {
+            let p = bilinear(corners, u, v);
+            positions[i] = [
+                block_offset[0] + p[0] + normal[0] * OUTLINE_OFFSET,
+                block_offset[1] + p[1] + normal[1] * OUTLINE_OFFSET,
+                block_offset[2] + p[2] + normal[2] * OUTLINE_OFFSET,
+            ];
+        }
+        push_quad_clamped(
+            scene,
+            origin,
+            positions,
+            OUTLINE_UV,
+            color,
+            GHOST_LIGHT,
+            false,
+            sprite.clone(),
+        );
+    }
 }
 
 /// Build the complete per-section quad snapshot for the given huge placements.
@@ -517,80 +676,121 @@ pub fn build_scene(host: &dyn ClientHost, sources: &[SceneSource<'_>]) -> Sectio
             if alpha == 0 {
                 continue;
             }
+            if !source.faces && !source.outline {
+                continue;
+            }
+            let origin = [floor_section(wx), floor_section(wy), floor_section(wz)];
+            let block_offset = [
+                (wx - origin[0]) as f32,
+                (wy - origin[1]) as f32,
+                (wz - origin[2]) as f32,
+            ];
+            let outline_rgb = match flat_status {
+                Some(st) => status_rgb_u8(st),
+                None => OUTLINE_NEUTRAL_RGB,
+            };
             for side in 0..6 {
                 let (dx, dy, dz) = SIDE_OFFSETS[side];
                 if occluders.contains(&(wx + dx, wy + dy, wz + dz)) {
                     continue;
                 }
-                let shade = SIDE_SHADE[side];
-                for layer in &visual.faces[side] {
-                    let (sprite, rgb, translucent) = if let Some(st) = flat_status {
-                        let rgb = shade_rgb(status_rgb_u8(st), shade);
-                        let sprite = highlight.as_ref().unwrap_or(&layer.sprite).clone();
-                        (sprite, rgb, false)
-                    } else {
-                        let tint = if layer.tint_index >= 0 {
-                            visual
-                                .block_state
-                                .and_then(|state| {
-                                    host.block_tint_color(
-                                        state,
-                                        layer.tint_index,
-                                        [wx, wy, wz],
-                                    )
-                                })
-                                .map(|c| {
-                                    [
-                                        ((c >> 16) & 0xFF) as u8,
-                                        ((c >> 8) & 0xFF) as u8,
-                                        (c & 0xFF) as u8,
-                                    ]
-                                })
-                                .unwrap_or_else(|| {
-                                    let c = crate::render::tint_index_color(
-                                        &visual.block_id,
-                                        layer.tint_index,
-                                    );
-                                    [
-                                        ((c >> 16) & 0xFF) as u8,
-                                        ((c >> 8) & 0xFF) as u8,
-                                        (c & 0xFF) as u8,
-                                    ]
-                                })
+                if source.faces {
+                    let shade = SIDE_SHADE[side];
+                    for layer in &visual.faces[side] {
+                        let (sprite, rgb, translucent) = if let Some(st) = flat_status {
+                            let rgb = shade_rgb(status_rgb_u8(st), shade);
+                            let sprite = highlight.as_ref().unwrap_or(&layer.sprite).clone();
+                            (sprite, rgb, false)
                         } else {
-                            [255, 255, 255]
+                            let tint = if layer.tint_index >= 0 {
+                                visual
+                                    .block_state
+                                    .and_then(|state| {
+                                        host.block_tint_color(
+                                            state,
+                                            layer.tint_index,
+                                            [wx, wy, wz],
+                                        )
+                                    })
+                                    .map(|c| {
+                                        [
+                                            ((c >> 16) & 0xFF) as u8,
+                                            ((c >> 8) & 0xFF) as u8,
+                                            (c & 0xFF) as u8,
+                                        ]
+                                    })
+                                    .unwrap_or_else(|| {
+                                        let c = crate::render::tint_index_color(
+                                            &visual.block_id,
+                                            layer.tint_index,
+                                        );
+                                        [
+                                            ((c >> 16) & 0xFF) as u8,
+                                            ((c >> 8) & 0xFF) as u8,
+                                            (c & 0xFF) as u8,
+                                        ]
+                                    })
+                            } else {
+                                [255, 255, 255]
+                            };
+                            let tinted = match visual.fallback_rgb {
+                                Some(fb) => mul_rgb(tint, fb),
+                                None => tint,
+                            };
+                            let rgb = shade_rgb(tinted, shade);
+                            (layer.sprite.clone(), rgb, layer.translucent)
                         };
-                        let tinted = match visual.fallback_rgb {
-                            Some(fb) => mul_rgb(tint, fb),
-                            None => tint,
-                        };
-                        let rgb = shade_rgb(tinted, shade);
-                        (layer.sprite.clone(), rgb, layer.translucent)
-                    };
-                    let origin = [floor_section(wx), floor_section(wy), floor_section(wz)];
-                    let ox = (wx - origin[0]) as f32;
-                    let oy = (wy - origin[1]) as f32;
-                    let oz = (wz - origin[2]) as f32;
-                    let positions = layer.corners.map(|p| {
-                        [
-                            (ox + p[0]).clamp(0.0, 16.0),
-                            (oy + p[1]).clamp(0.0, 16.0),
-                            (oz + p[2]).clamp(0.0, 16.0),
-                        ]
-                    });
-                    let color =
-                        0xFF00_0000u32 | (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2]);
-                    scene.push(
-                        origin,
-                        PreparedQuad {
-                            sprite,
-                            positions,
-                            uvs: layer.uvs,
-                            color,
-                            light: GHOST_LIGHT,
-                            translucent,
-                        },
-                    );
+                        let positions = layer.corners.map(|p| {
+                            [
+                                (block_offset[0] + p[0]).clamp(0.0, 16.0),
+                                (block_offset[1] + p[1]).clamp(0.0, 16.0),
+                                (block_offset[2] + p[2]).clamp(0.0, 16.0),
+                            ]
+                        });
+                        let color = 0xFF00_0000u32
+                            | (u32::from(rgb[0]) << 16)
+                            | (u32::from(rgb[1]) << 8)
+                            | u32::from(rgb[2]);
+                        scene.push(
+                            origin,
+                            PreparedQuad {
+                                sprite,
+                                positions,
+                                uvs: layer.uvs,
+                                color,
+                                light: GHOST_LIGHT,
+                                translucent,
+                            },
+                        );
+                    }
+                }
+                if source.outline {
+                    if let Some(outline_sprite) = highlight.as_ref() {
+                        // Overlay layers (grass side tint) often repeat the base
+                        // face geometry; outline each distinct face once.
+                        let mut seen: Vec<[[f32; 3]; 4]> = Vec::new();
+                        for layer in &visual.faces[side] {
+                            let duplicate = seen.iter().any(|other| {
+                                other.iter().zip(layer.corners.iter()).all(|(a, b)| {
+                                    (a[0] - b[0]).abs() < 1.0e-4
+                                        && (a[1] - b[1]).abs() < 1.0e-4
+                                        && (a[2] - b[2]).abs() < 1.0e-4
+                                })
+                            });
+                            if duplicate {
+                                continue;
+                            }
+                            seen.push(layer.corners);
+                            push_outline_face(
+                                &mut scene,
+                                origin,
+                                block_offset,
+                                &layer.corners,
+                                outline_rgb,
+                                outline_sprite,
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -696,6 +896,67 @@ mod tests {
             test_layer(true, false, true),
         ];
         assert!(faces_occlude(&grass));
+    }
+
+    #[test]
+    fn outline_face_emits_four_filled_strips_on_the_face() {
+        let mut scene = SectionScene::default();
+        let (corners, _) = layer_geometry(1, [0.0, 0.0, 1.0, 1.0], 0.0, DEFAULT_UV).unwrap();
+        let sprite: Arc<str> = Arc::from("minecraft:block/white_concrete");
+        push_outline_face(
+            &mut scene,
+            [0, 0, 0],
+            [2.0, 3.0, 4.0],
+            &corners,
+            [0x9F, 0xCB, 0xFF],
+            &sprite,
+        );
+        assert_eq!(scene.quad_count(), 4);
+        assert_eq!(scene.section_count(), 1);
+        let quads = scene.sections.get(&[0, 0, 0]).unwrap();
+        assert_eq!(quads.len(), 4);
+        let min_y = quads
+            .iter()
+            .flat_map(|q| q.positions.iter().map(|p| p[1]))
+            .fold(f32::INFINITY, f32::min);
+        // Strips sit just above the top face (block y=3, face y=4).
+        assert!((min_y - 4.008).abs() < 1.0e-3, "min_y={min_y}");
+        for q in quads {
+            assert_eq!(q.color & 0x00FF_FFFF, 0x009F_CBFF);
+            assert!(!q.translucent);
+            assert_eq!(q.light, GHOST_LIGHT);
+            for p in q.positions {
+                for c in p {
+                    assert!((0.0..=16.0).contains(&c), "corner outside section: {p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn outline_on_section_boundary_moves_to_neighbour_section() {
+        let mut scene = SectionScene::default();
+        let (corners, _) = layer_geometry(4, [0.0, 0.0, 1.0, 1.0], 0.0, DEFAULT_UV).unwrap();
+        let sprite: Arc<str> = Arc::from("minecraft:block/white_concrete");
+        // West face of a block at local x=0 sticks 0.008 blocks into x < 0.
+        push_outline_face(
+            &mut scene,
+            [0, 0, 0],
+            [0.0, 3.0, 5.0],
+            &corners,
+            [255, 255, 255],
+            &sprite,
+        );
+        assert_eq!(scene.quad_count(), 4);
+        assert!(scene.sections.contains_key(&[-16, 0, 0]));
+        for q in scene.sections.get(&[-16, 0, 0]).unwrap() {
+            for p in q.positions {
+                for c in p {
+                    assert!((0.0..=16.0).contains(&c), "corner outside section: {p:?}");
+                }
+                assert!(p[0] > 15.9);
+            }
+        }
     }
 
     #[test]

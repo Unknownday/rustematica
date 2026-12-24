@@ -33,6 +33,8 @@ pub struct Config {
     pub last_opened: usize,
     /// Масштаб GUI.
     pub gui_scale: i32,
+    /// Язык интерфейса мода: `auto` (язык игры), `en` или `ru`.
+    pub language: String,
 }
 
 impl Default for Config {
@@ -52,6 +54,7 @@ impl Default for Config {
             schema_description: String::new(),
             last_opened: 0,
             gui_scale: 1,
+            language: "auto".into(),
         }
     }
 }
