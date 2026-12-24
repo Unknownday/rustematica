@@ -2,6 +2,17 @@
 
 All notable changes to Rustematica are documented here.
 
+## [Unreleased]
+
+### Added
+- **Block outline toggle in the menu**: Settings tab now has a dedicated **Block outline: ON/OFF** button (`show_block_outline`). Besides the small-placement ghost edges it now also draws thin outlines around huge section-mesh schematic blocks near the camera (nearest blocks first, shared frame line budget, neutral light-blue colour with Compare off and status colours with Compare on).
+- **Schematic preview in the menu**: the Schemas tab reserves a right-side preview panel that shows an isometric z-buffered preview of the selected schematic, coloured from the running game's block map colours (`block_state_map_color`) and cached as one `horizon/modimage` upload (rebuilt only when the selected schema changes, re-uploaded after resource reloads).
+- **Per-world placements**: placed schematics and selections are saved in `<world>/rustematica/schematics.json` inside the world folder (local/integrated worlds) instead of the global `state.json`; opening another world no longer shows the previous world's placements. External servers get a per-server file under `%APPDATA%\rustematica\worlds\<server>-<hash>\rustematica\schematics.json` because they have no local world folder. Legacy global placements are migrated once into the first world opened after the update and cleared from global state.
+- Settings tab shows the current world-state file (`World schematics: ...`), and the world-ready status line shows the world label (`saves/<folder>` or `server <address>`).
+
+### Tests
+- 141 unit tests passing (2 ignored), including per-world isolation, one-time legacy migration, preview rasterisation, huge-outline generation and Schemas preview layout tests.
+
 ## [1.1.1] - 2026-12-24
 
 ### Fixed

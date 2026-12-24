@@ -70,6 +70,8 @@ const GHOST_VIEW_DISTANCE: f64 = 96.0;
 /// РњР°РєСЃРёРјСѓРј ghost-Р±Р»РѕРєРѕРІ, СЃРѕР±РёСЂР°РµРјС‹С… Р·Р° РєР°РґСЂ (СЃРѕРІРїР°РґР°РµС‚ СЃ Р±СЋРґР¶РµС‚РѕРј
 /// model instances РІ Horizon Рё РѕРіСЂР°РЅРёС‡РёРІР°РµС‚ СЂР°Р±РѕС‚Сѓ СЂРµРЅРґРµСЂР° РЅР° РѕРіСЂРѕРјРЅС‹С… СЃС…РµРјР°С…).
 const MAX_GHOST_BLOCKS_PER_FRAME: usize = 1_024;
+/// Nearest huge-placement blocks whose edges get outline lines per frame.
+const MAX_HUGE_OUTLINE_BLOCKS_PER_FRAME: usize = 768;
 /// Nearest visible ghost blocks drawn with their full textured block models.
 /// Farther blocks use the much cheaper flat-quad silhouette path so huge
 /// schematics stay close to the game's uncapped frame rate.
@@ -225,6 +227,147 @@ fn player_origin(host: &dyn mod_api::ClientHost) -> Option<LocalBlockPos> {
 
 fn player_world_y(host: &dyn mod_api::ClientHost) -> Option<i32> {
     player_position(host).map(|p| p[1].floor() as i32)
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn safe_world_folder(folder: &str) -> bool {
+    !folder.is_empty()
+        && folder != "."
+        && folder != ".."
+        && !folder.contains('/')
+        && !folder.contains('\\')
+        && !folder.contains(':')
+        && !folder.contains('\0')
+}
+
+/// Resolve where the current world keeps its schematic placements.
+///
+/// A local/integrated world stores them inside the world itself:
+/// `<instance>/saves/<save_folder>/rustematica/schematics.json`.
+/// External servers have no world folder on this side, so they get a
+/// per-server file under `<storage>/worlds/<server>-<hash>/rustematica/...`
+/// (still never shared with another world).
+fn resolve_world_storage(
+    host: &dyn mod_api::ClientHost,
+    storage_base: &std::path::Path,
+) -> (Option<std::path::PathBuf>, Option<String>) {
+    let server = host.client_session().client_server();
+    if let Some(folder) = server.as_ref().and_then(|s| s.save_folder.as_deref()) {
+        if safe_world_folder(folder) {
+            let world_dir = host.instance_dir().join("saves").join(folder);
+            let path = crate::persistence::world_state_path(&world_dir);
+            return (Some(path), Some(format!("saves/{folder}")));
+        }
+    }
+    let key = server
+        .as_ref()
+        .and_then(|s| s.address.clone())
+        .or_else(|| server.as_ref().and_then(|s| s.name.clone()));
+    if let Some(key) = key {
+        let hash = fnv1a64(key.as_bytes());
+        let mut slug = String::new();
+        for ch in key.chars() {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                slug.push(ch);
+            } else if ch == ':' {
+                slug.push('_');
+            }
+            if slug.len() >= 32 {
+                break;
+            }
+        }
+        if slug.is_empty() {
+            slug.push_str("server");
+        }
+        let dir = storage_base
+            .join("worlds")
+            .join(format!("{slug}-{hash:016x}"));
+        let path = crate::persistence::world_state_path(&dir);
+        return (Some(path), Some(format!("server {key}")));
+    }
+    (None, None)
+}
+
+fn preview_entry_rgb(host: &dyn mod_api::ClientHost, entry: &crate::schematic::palette::PaletteEntry) -> u32 {
+    let state_string = entry.state_string();
+    let states = mod_api::HostBlockStates::block_states(host);
+    if let Some(block_state) = host.block_state_id(&state_string) {
+        if let Some(map_id) = states.map_color(block_state) {
+            if map_id != 0 {
+                // Upper 6 bits: palette id, lower 2 bits: shade 2 = full 255.
+                if let Some(rgba) = states.map_color_rgba((map_id << 2) | 2) {
+                    if rgba[3] != 0 {
+                        return (u32::from(rgba[0]) << 16)
+                            | (u32::from(rgba[1]) << 8)
+                            | u32::from(rgba[2]);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(rgb) = approximate_block_rgb(&entry.block_id) {
+        return rgb;
+    }
+    // Deterministic readable colour for unknown/modded states.
+    let mut hash = 2_166_136_261u32;
+    for byte in entry.block_id.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    let r = 110 + ((hash >> 16) & 0x3F);
+    let g = 110 + ((hash >> 8) & 0x3F);
+    let b = 110 + (hash & 0x3F);
+    (r << 16) | (g << 8) | b
+}
+
+/// Build and upload the selected schema's preview while the mod menu is open.
+fn ensure_schema_preview(host: &mut dyn mod_api::ClientHost, state: &mut ModState) {
+    let Some(key) = state.selected_schema.clone() else {
+        state.preview_cache = None;
+        return;
+    };
+    let Some(schema) = state.schemas.get(&key).cloned() else {
+        state.preview_cache = None;
+        return;
+    };
+    let size = render::preview::PREVIEW_SIZE;
+    let cache_key = format!("{key}:{:x}:{size}", Arc::as_ptr(&schema) as usize);
+    let needs_build = state
+        .preview_cache
+        .as_ref()
+        .is_none_or(|cache| cache.key != cache_key);
+    if needs_build {
+        let rgba = {
+            let host_ref: &dyn mod_api::ClientHost = &*host;
+            render::preview::build_schematic_preview(&schema, size, |entry| {
+                preview_entry_rgb(host_ref, entry)
+            })
+        };
+        state.preview_cache = Some(render::preview::PreviewCache {
+            key: cache_key,
+            schema_key: key,
+            width: size,
+            height: size,
+            rgba,
+            uploaded: false,
+        });
+    }
+    if let Some(cache) = state.preview_cache.as_mut() {
+        if !cache.uploaded
+            && !cache.rgba.is_empty()
+            && host.mod_image(cache.width, cache.height, &cache.rgba)
+        {
+            cache.uploaded = true;
+        }
+    }
 }
 
 /// Р—Р°РїРёСЃР°С‚СЊ РєСЂР°С‚РєРёР№ РѕС‚С‡С‘С‚ Рѕ СЃС…РµРјР°С… РІ `<storage>/debug.log` РґР»СЏ РґРёР°РіРЅРѕСЃС‚РёРєРё.
@@ -1312,7 +1455,11 @@ fn apply_gui_action_inner(
         }
         GuiAction::SaveState => {
             if state.save_persistent_state() {
-                state.status_message = Some("Saved state.json and config.json".into());
+                let where_to = state
+                    .world_label
+                    .clone()
+                    .unwrap_or_else(|| "global config".into());
+                state.status_message = Some(format!("Saved world state ({where_to}) and config.json"));
             } else {
                 state.status_message = Some("Save failed (check storage folder permissions)".into());
             }
@@ -1847,6 +1994,9 @@ impl Hooks for SchematicHooks {
             .map(|d| d.to_string())
             .unwrap_or_else(|| "minecraft:overworld".to_string());
         let mut state = self.state.lock().unwrap();
+        let (world_state_file, world_label) =
+            resolve_world_storage(&*host, &state.storage.base_dir);
+        state.set_world_state(world_state_file, world_label);
         state.enter_world(0, &dimension);
         load_all_schemas_with_host(host, &mut state);
         let restored = state.restore_persistent_state();
@@ -1857,12 +2007,21 @@ impl Hooks for SchematicHooks {
         state.hotkey_was_down = vec![false; keybinds::HOTKEYS.len()];
         scroll_placement_into_view(&mut state);
         ensure_materials_cache(&mut state);
-        state.status_message = Some(format!(
-            "World ready ({}): {} schema(s), {} placement(s)",
-            short_dim(&dimension),
-            state.schemas.len(),
-            restored
-        ));
+        state.status_message = Some(match &state.world_label {
+            Some(label) => format!(
+                "World ready ({}): {} schema(s), {} placement(s) | state: {}",
+                short_dim(&dimension),
+                state.schemas.len(),
+                restored,
+                label
+            ),
+            None => format!(
+                "World ready ({}): {} schema(s), {} placement(s)",
+                short_dim(&dimension),
+                state.schemas.len(),
+                restored
+            ),
+        });
         drop(state);
         let _ = host;
         reset_section_geometry(&self.section_sync);
@@ -1926,6 +2085,9 @@ impl Hooks for SchematicHooks {
         _event: &mut mod_api::ClientLevelUnloadEvent,
     ) {
         let mut state = self.state.lock().unwrap();
+        // Flush this world's placements into its own schematics.json before
+        // leaving; exit_world() then drops them so nothing leaks to the next world.
+        let _ = state.save_persistent_state();
         state.exit_world();
         drop(state);
         let _ = host;
@@ -1942,6 +2104,12 @@ impl Hooks for SchematicHooks {
         renderer.refresh_on_reload();
         renderer.lod_pipeline = None;
         drop(renderer);
+        if let Ok(mut state) = self.state.lock() {
+            // The HUD atlas slot horizon/modimage is repacked on reload.
+            if let Some(cache) = state.preview_cache.as_mut() {
+                cache.uploaded = false;
+            }
+        }
         let _ = host;
         if let Ok(mut sync) = self.section_sync.lock() {
             sync.last_key = None;
@@ -1959,6 +2127,9 @@ impl Hooks for SchematicHooks {
         let mut state = self.state.lock().unwrap();
         if !state.in_world {
             return;
+        }
+        if host.mod_screen() == Some(MOD_ID) && state.current_tab == 0 {
+            ensure_schema_preview(host, &mut state);
         }
 
         // РђРІС‚Рѕ-РѕР±РЅРѕРІР»РµРЅРёРµ СЃРїРёСЃРєР° СЃС…РµРј РёР· РїР°РїРєРё `schemas/` (~2 СЃРµРєСѓРЅРґС‹):
@@ -2164,6 +2335,7 @@ impl Hooks for SchematicHooks {
         let cube_capacity = usage.quad_capacity.saturating_sub(usage.quads) as usize / 6;
         let max_block_limit = instance_capacity.max(cube_capacity);
         let mut blocks: Vec<render::GhostBlockData> = Vec::new();
+        let mut huge_outline_blocks: Vec<render::GhostBlockData> = Vec::new();
         let mut lines: Vec<mod_api::WorldLine> = Vec::new();
         let mut active_ids: HashSet<Uuid> = HashSet::new();
         let mut block_sources = 0usize;
@@ -2221,6 +2393,23 @@ impl Hooks for SchematicHooks {
                         block_sources += 1;
                     }
                 }
+                if section_rendered
+                    && cfg.show_block_outline
+                    && placement.visible
+                    && placement.opacity > 0
+                {
+                    let index = renderer.ensure_render_index(&placement);
+                    huge_outline_blocks.extend(render::collect_placement_blocks_indexed(
+                        &placement,
+                        index,
+                        scan_cells,
+                        camera,
+                        frustum.as_ref(),
+                        GHOST_VIEW_DISTANCE,
+                        player_y,
+                        MAX_HUGE_OUTLINE_BLOCKS_PER_FRAME,
+                    ));
+                }
                 let show_origin = matches!(style, RenderStyle::OriginMarker)
                     || (cfg.show_origin_marker && !matches!(style, RenderStyle::RegionOutline));
                 if show_origin {
@@ -2256,6 +2445,27 @@ impl Hooks for SchematicHooks {
         if !lines.is_empty() {
             let _ = event.draw.lines(&lines);
         }
+        // Per-block edge outlines for both small placements (unplaced ghosts
+        // only) and huge section-mesh placements (all visible schematic
+        // blocks near the camera). Both share the frame's remaining line budget.
+        if cfg.show_block_outline {
+            let usage = event.draw.usage();
+            let mut remaining_lines = usage.line_capacity.saturating_sub(usage.lines) as usize;
+            if !blocks.is_empty() && remaining_lines > 0 {
+                let outlines = render::unplaced_block_outline_lines(&blocks, remaining_lines);
+                if !outlines.is_empty() {
+                    remaining_lines = remaining_lines.saturating_sub(outlines.len());
+                    let _ = event.draw.lines(&outlines);
+                }
+            }
+            if !huge_outline_blocks.is_empty() && remaining_lines > 0 {
+                let outlines =
+                    render::block_outline_lines(&huge_outline_blocks, remaining_lines, true);
+                if !outlines.is_empty() {
+                    let _ = event.draw.lines(&outlines);
+                }
+            }
+        }
         if blocks.is_empty() {
             return;
         }
@@ -2271,16 +2481,6 @@ impl Hooks for SchematicHooks {
             });
         }
         blocks.truncate(max_block_limit.min(MAX_GHOST_BLOCKS_PER_FRAME));
-
-        // Light outline on unplaced block edges (nearest detailed blocks only).
-        if cfg.show_block_outline {
-            let usage = event.draw.usage();
-            let remaining_lines = usage.line_capacity.saturating_sub(usage.lines) as usize;
-            let outlines = render::unplaced_block_outline_lines(&blocks, remaining_lines);
-            if !outlines.is_empty() {
-                let _ = event.draw.lines(&outlines);
-            }
-        }
 
         let usage = event.draw.usage();
         let mut instance_budget =

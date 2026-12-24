@@ -390,6 +390,8 @@ pub fn region_outline_lines(placement: &Placement, opacity: u8) -> Vec<mod_api::
 
 /// Ширина линий окантовки блоков (в пикселях экрана).
 pub const BLOCK_OUTLINE_WIDTH: f32 = 1.0;
+/// Ширина линий окантовки блоков схемы в section-рендерере (крупные схемы).
+pub const SCHEMATIC_OUTLINE_WIDTH: f32 = 1.25;
 
 /// Неустановленный блок схемы: его ещё нет в мире (без проверки мира — все
 /// призрачные блоки, с проверкой — отсутствующие/неправильные). Air-маркеры
@@ -408,14 +410,20 @@ pub fn is_unplaced_ghost(block: &GhostBlockData) -> bool {
     )
 }
 
-fn block_outline_color(status: Option<CellStatus>, opacity: u8) -> u32 {
+fn block_outline_color(status: Option<CellStatus>, opacity: u8, strong: bool) -> u32 {
     let rgb = match status {
         Some(CellStatus::Missing) => 0x00FF_A0A0,
         Some(CellStatus::WrongBlock) => 0x00FF_C08A,
         Some(CellStatus::WrongState) => 0x00FF_A0FF,
+        Some(CellStatus::Match) => 0x009C_FF9C,
         _ => 0x009F_CBFF,
     };
-    let alpha = ((opacity as u16 * 40 / 100) as u8).min(88);
+    let alpha = if strong {
+        // Textured section-mesh blocks need a clearly visible edge.
+        ((opacity as u16 * 65 / 100) as u8).clamp(120, 180)
+    } else {
+        ((opacity as u16 * 40 / 100) as u8).min(88)
+    };
     ((alpha as u32) << 24) | rgb
 }
 
@@ -559,6 +567,20 @@ pub fn unplaced_block_outline_lines(
     blocks: &[GhostBlockData],
     max_lines: usize,
 ) -> Vec<mod_api::WorldLine> {
+    block_outline_lines(blocks, max_lines, false)
+}
+
+/// Build thin block-edge lines for `blocks`.
+///
+/// With `include_placed == false` only unplaced ghost blocks are outlined
+/// (the classic small-placement overlay). With `true` every non-air block is
+/// outlined, used for huge placements drawn inside chunk section meshes where
+/// per-block ghost models do not exist.
+pub fn block_outline_lines(
+    blocks: &[GhostBlockData],
+    max_lines: usize,
+    include_placed: bool,
+) -> Vec<mod_api::WorldLine> {
     use mod_api::{WorldDepth, WorldLine};
 
     if max_lines == 0 || blocks.is_empty() {
@@ -569,6 +591,11 @@ pub fn unplaced_block_outline_lines(
         .min(65_536);
     let mut lines: Vec<WorldLine> = Vec::with_capacity(capacity);
     let mut seen = OutlineEdgeDedup::new(blocks, capacity);
+    let width = if include_placed {
+        SCHEMATIC_OUTLINE_WIDTH
+    } else {
+        BLOCK_OUTLINE_WIDTH
+    };
     let push_edge = |seen: &mut OutlineEdgeDedup,
                          lines: &mut Vec<WorldLine>,
                          key: OutlineEdgeKey,
@@ -586,18 +613,28 @@ pub fn unplaced_block_outline_lines(
             from,
             to,
             color,
-            BLOCK_OUTLINE_WIDTH,
+            width,
             WorldDepth::Tested,
         ));
         true
     };
 
     'blocks: for block in blocks {
-        if !is_unplaced_ghost(block) {
+        let is_air = block.state_string.as_ref() == "minecraft:air"
+            || block.state_string.starts_with("minecraft:air[");
+        if is_air || (!include_placed && !is_unplaced_ghost(block)) {
             continue;
         }
         let opacity = ((block.color >> 24) & 0xFF) as u8;
-        let color = block_outline_color(block.status, opacity);
+        // Status colours only when comparison highlighting is on (plus the
+        // always-highlighted Match blocks); Compare: off gets the neutral
+        // schematic outline colour instead of the scanner's Missing status.
+        let outline_status = if matches!(block.status, Some(CellStatus::Match)) || block.color_by_status {
+            block.status
+        } else {
+            None
+        };
+        let color = block_outline_color(outline_status, opacity, include_placed);
         let (x, y, z) = (block.world_x, block.world_y, block.world_z);
         let (fx, fy, fz) = (x as f64, y as f64, z as f64);
 
@@ -1069,6 +1106,31 @@ mod tests {
         assert_eq!(unplaced_block_outline_lines(&[a.clone(), b], 1000).len(), 20);
         assert_eq!(unplaced_block_outline_lines(&[a.clone()], 5).len(), 5);
         assert!(unplaced_block_outline_lines(&[a], 0).is_empty());
+    }
+
+    #[test]
+    fn schematic_outline_covers_placed_blocks_for_huge_sections() {
+        let matched = GhostBlockData::new(0, 0, 0, "minecraft:stone", 0xAA33DD33)
+            .with_status(Some(CellStatus::Match));
+        let missing = GhostBlockData::new(1, 0, 0, "minecraft:stone", 0xAAFF3333)
+            .with_status(Some(CellStatus::Missing));
+        let air_marker = GhostBlockData::new(0, 1, 0, "minecraft:air", 0xAAAAAAAA)
+            .with_status(Some(CellStatus::Extra));
+        let blocks = [matched, missing, air_marker];
+        // Only unplaced blocks by default.
+        assert_eq!(unplaced_block_outline_lines(&blocks, 1000).len(), 12);
+        // Huge section-mesh placements outline every non-air schematic block.
+        let lines = block_outline_lines(&blocks, 1000, true);
+        assert_eq!(lines.len(), 20, "two adjacent cubes share one face");
+        for line in &lines {
+            assert_eq!(line.width, SCHEMATIC_OUTLINE_WIDTH);
+            assert_eq!(line.depth, mod_api::WorldDepth::Tested);
+            let alpha = (line.color >> 24) & 0xFF;
+            assert!((120..=180).contains(&alpha), "alpha {alpha}");
+        }
+        // A small line budget truncates without panicking.
+        assert_eq!(block_outline_lines(&blocks, 7, true).len(), 7);
+        assert!(block_outline_lines(&blocks, 0, true).is_empty());
     }
 
     #[test]

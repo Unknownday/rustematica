@@ -429,7 +429,23 @@ fn build_tab(lb: &mut LayoutBuilder, state: &ModState, tab: usize) {
     }
 }
 
-fn build_schemas_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32, cw: f32, w: f32) {
+/// Right-side preview panel inside the Schemas tab, when the panel is wide
+/// enough to keep the schema list usable.
+pub fn schemas_preview_rect(cx: f32, cy: f32, cw: f32, ch: f32) -> Option<[f32; 4]> {
+    let avail_h = ch - LIST_TOP - LIST_FOOTER;
+    if cw < 240.0 || avail_h < 48.0 {
+        return None;
+    }
+    let preview_w = (cw * 0.38).clamp(104.0, 184.0).min(cw - 150.0);
+    if preview_w < 84.0 {
+        return None;
+    }
+    let x = cx + cw - 4.0 - preview_w;
+    let y = cy + LIST_TOP;
+    Some([x, y, preview_w, avail_h])
+}
+
+fn build_schemas_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32, cw: f32, _w: f32) {
     let keys = sorted_schema_keys(state);
     let n = keys.len();
     let list_y = cy + LIST_TOP;
@@ -438,6 +454,11 @@ fn build_schemas_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32,
     let max_scroll = n.saturating_sub(visible);
     let scroll = state.ui_scroll[0].min(max_scroll);
     let can_add = lb.can_add(state);
+    let preview = schemas_preview_rect(cx, cy, cw, lb.ch);
+    let list_w = match preview {
+        Some(rect) => rect[0] - 8.0 - cx,
+        None => cw,
+    };
 
     lb.text(cx + 8.0, cy + 8.0, "Schemas", COL_TEXT);
     lb.header_buttons_right(vec![
@@ -473,13 +494,19 @@ fn build_schemas_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32,
         lb.text(
             cx + 10.0,
             list_y + 22.0,
-            fit(&format!("Use Import... or put .litematic/.schem files into: {}", dir), max_chars(w - 30.0)),
+            fit(
+                &format!("Use Import... or put .litematic/.schem files into: {}", dir),
+                max_chars(list_w - 20.0),
+            ),
             COL_MUTED,
         );
         lb.text(
             cx + 10.0,
             list_y + 40.0,
-            "Files are picked up automatically (~2s); Reload forces refresh.",
+            fit(
+                "Files are picked up automatically (~2s); Reload forces refresh.",
+                max_chars(list_w - 20.0),
+            ),
             COL_MUTED,
         );
     } else {
@@ -499,9 +526,9 @@ fn build_schemas_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32,
             lb.row(
                 cx + 2.0,
                 ry,
-                cw - 4.0,
+                list_w - 4.0,
                 ROW_H,
-                fit(&label, max_chars(cw - 20.0)),
+                fit(&label, max_chars(list_w - 20.0)),
                 GuiAction::SelectSchema(key.clone()),
                 is_selected,
             );
@@ -1040,13 +1067,13 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
         BTN_H,
         vec![
             (
-                format!("Outline: {}", if c.show_region_outline { "ON" } else { "OFF" }),
+                format!("Region outline: {}", if c.show_region_outline { "ON" } else { "OFF" }),
                 GuiAction::ToggleOutline,
                 true,
                 if c.show_region_outline { COL_BTN_ON } else { COL_BTN },
             ),
             (
-                format!("Blocks: {}", if c.show_block_outline { "ON" } else { "OFF" }),
+                format!("Block outline: {}", if c.show_block_outline { "ON" } else { "OFF" }),
                 GuiAction::ToggleBlockOutline,
                 true,
                 if c.show_block_outline { COL_BTN_ON } else { COL_BTN },
@@ -1057,6 +1084,12 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
                 true,
                 if c.show_origin_marker { COL_BTN_ON } else { COL_BTN },
             ),
+        ],
+    );
+    lb.button_row(
+        cy + 92.0,
+        BTN_H,
+        vec![
             ("Save state".into(), GuiAction::SaveState, true, COL_BTN_GREEN),
             ("Reload schemas".into(), GuiAction::ReloadSchemas, true, COL_BTN),
         ],
@@ -1064,13 +1097,24 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
     let storage = state.storage.base_dir.display().to_string();
     lb.text(
         cx + 8.0,
-        cy + 96.0,
+        cy + 116.0,
         fit(&format!("Storage: {}", storage), max_chars(cw - 16.0)),
+        COL_DIM,
+    );
+    let world_state = state
+        .world_state_file
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "(not in world)".into());
+    lb.text(
+        cx + 8.0,
+        cy + 129.0,
+        fit(&format!("World schematics: {}", world_state), max_chars(cw - 16.0)),
         COL_DIM,
     );
     lb.text(
         cx + 8.0,
-        cy + 111.0,
+        cy + 142.0,
         fit(
             &format!(
                 "Schemas: {} | Placements: {} | In world: {} | Dimension: {}",
@@ -1085,20 +1129,11 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
     );
     lb.text(
         cx + 8.0,
-        cy + 129.0,
-        "Keys: Options > Controls > Rustematica (rebindable in game)",
-        COL_MUTED,
-    );
-    lb.text(
-        cx + 8.0,
-        cy + 143.0,
-        "Defaults: O N R M ]/[ K C G/H | Shift+R = rotate CCW",
-        COL_MUTED,
-    );
-    lb.text(
-        cx + 8.0,
-        cy + 157.0,
-        "Auto-refresh: schemas folder every ~2s (Reload forces immediate).",
+        cy + 155.0,
+        fit(
+            "Keys: Options > Controls > Rustematica | Defaults: O N R M ]/[ K C G/H",
+            max_chars(cw - 16.0),
+        ),
         COL_MUTED,
     );
 }
@@ -1145,6 +1180,68 @@ pub fn hit_test_gui(state: &ModState, mouse: [f32; 2], w: f32, h: f32) -> Option
         }
     }
     None
+}
+
+fn draw_schemas_preview(draw: &mut dyn mod_api::DrawContext, state: &ModState, rect: [f32; 4]) {
+    draw.fill(rect, 0xFF15172A);
+    let pad = 3.0;
+    let inner = [
+        rect[0] + pad,
+        rect[1] + pad,
+        (rect[2] - 2.0 * pad).max(0.0),
+        (rect[3] - 2.0 * pad).max(0.0),
+    ];
+    draw.fill(inner, 0xFF0D0D1A);
+    let Some(schema_key) = state.selected_schema.as_deref() else {
+        let msg = "Select a schema";
+        let tw = msg.chars().count() as f32 * 5.5;
+        draw.text(
+            msg,
+            [
+                rect[0] + ((rect[2] - tw) * 0.5).max(2.0),
+                rect[1] + rect[3] * 0.5 - 4.0,
+            ],
+            COL_MUTED,
+            false,
+        );
+        return;
+    };
+    let schema = state.schemas.get(schema_key);
+    let cache = state.preview_cache.as_ref().filter(|cache| {
+        cache.uploaded
+            && !cache.rgba.is_empty()
+            && cache.schema_key == schema_key
+    });
+    let Some(cache) = cache else {
+        let msg = if schema.is_some() {
+            "Rendering preview..."
+        } else {
+            "No preview"
+        };
+        let tw = msg.chars().count() as f32 * 5.5;
+        draw.text(
+            msg,
+            [
+                rect[0] + ((rect[2] - tw) * 0.5).max(2.0),
+                rect[1] + rect[3] * 0.5 - 4.0,
+            ],
+            COL_MUTED,
+            false,
+        );
+        return;
+    };
+    let side = inner[2].min(inner[3]);
+    if side <= 0.0 {
+        return;
+    }
+    let dst = [
+        inner[0] + (inner[2] - side) * 0.5,
+        inner[1] + (inner[3] - side) * 0.5,
+        side,
+        side,
+    ];
+    let src = [0.0, 0.0, cache.width as f32, cache.height as f32];
+    let _ = draw.sprite("horizon/modimage", src, dst, None);
 }
 
 /// Отрисовать GUI мода в логических координатах `w`×`h`.
@@ -1211,6 +1308,13 @@ pub fn render_gui(
             ElementKind::Text { color } => {
                 draw.text(&el.label, [el.rect[0], el.rect[1]], *color, false);
             }
+        }
+    }
+
+    if state.current_tab.min(TAB_COUNT - 1) == 0 {
+        let ch = h - CONTENT_TOP - STATUS_H;
+        if let Some(rect) = schemas_preview_rect(MARGIN, CONTENT_TOP, w - 2.0 * MARGIN, ch) {
+            draw_schemas_preview(draw, state, rect);
         }
     }
 
@@ -1428,6 +1532,35 @@ mod tests {
         let cache = state.materials_cache.clone().unwrap();
         assert_eq!(cache.key, "s:beta");
         assert_eq!(cache.list.total_blocks(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schemas_tab_reserves_preview_panel_without_covering_rows() {
+        let (mut state, dir) = state_with_two_schemas();
+        state.current_tab = 0;
+        let w = 426.0;
+        let h = 240.0;
+        let ch = h - CONTENT_TOP - STATUS_H;
+        let rect = schemas_preview_rect(MARGIN, CONTENT_TOP, w - 2.0 * MARGIN, ch)
+            .expect("preview panel at default size");
+        assert!(rect[2] >= 100.0 && rect[3] >= 80.0);
+        assert!(rect[0] + rect[2] <= w - MARGIN + 0.01);
+        assert!(rect[1] + rect[3] <= CONTENT_TOP + ch + 0.01);
+        for key in ["alpha", "beta"] {
+            let row = build_layout(&state, w, h)
+                .into_iter()
+                .find(|e| e.action == Some(GuiAction::SelectSchema(key.into())))
+                .expect("schema row");
+            assert!(
+                row.rect[0] + row.rect[2] <= rect[0] - 4.0,
+                "row {key} overlaps preview: {:?} vs {:?}",
+                row.rect,
+                rect
+            );
+        }
+        // Narrow/tiny layouts omit the preview and keep the full-width list.
+        assert!(schemas_preview_rect(MARGIN, CONTENT_TOP, 200.0, 30.0).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

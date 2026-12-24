@@ -45,6 +45,36 @@ pub struct SavedState {
     pub config_version: u32,
 }
 
+/// Name of the per-world mod folder inside a world directory.
+pub const WORLD_STATE_SUBDIR: &str = "rustematica";
+/// Name of the per-world schematic placement file inside the world folder.
+pub const WORLD_STATE_FILE: &str = "schematics.json";
+
+/// Path of the per-world schematic placement file:
+/// `<world>/rustematica/schematics.json`.
+pub fn world_state_path(world_dir: &Path) -> PathBuf {
+    world_dir
+        .join(WORLD_STATE_SUBDIR)
+        .join(WORLD_STATE_FILE)
+}
+
+/// Load a saved state from an explicit path (world state file).
+pub fn load_state_file(path: &Path) -> SavedState {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return SavedState::default();
+    };
+    let Ok(value) = parse_json(&text) else {
+        return SavedState::default();
+    };
+    SavedState::from_json(&value)
+}
+
+/// Save a state to an explicit path atomically (world state file).
+pub fn save_state_file(path: &Path, state: &SavedState) -> bool {
+    let text = state.to_json().to_string_pretty();
+    write_atomic(path, text.as_bytes())
+}
+
 impl SavedState {
     /// Сериализовать в JSON-значение.
     pub fn to_json(&self) -> Json {
@@ -140,19 +170,12 @@ impl FileStorage {
 
     /// Загрузить сохранение.
     pub fn load_state(&self) -> SavedState {
-        let Ok(text) = std::fs::read_to_string(self.save_path()) else {
-            return SavedState::default();
-        };
-        let Ok(value) = parse_json(&text) else {
-            return SavedState::default();
-        };
-        SavedState::from_json(&value)
+        load_state_file(&self.save_path())
     }
 
     /// Сохранить состояние.
     pub fn save_state(&self, state: &SavedState) -> bool {
-        let text = state.to_json().to_string_pretty();
-        write_atomic(&self.save_path(), text.as_bytes())
+        save_state_file(&self.save_path(), state)
     }
 
     /// Загрузить индекс схем.
