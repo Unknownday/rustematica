@@ -19,7 +19,9 @@ use crate::schematic::palette::PaletteEntry;
 pub const PREVIEW_SIZE: u32 = 160;
 
 /// Safety cap for very large schematics; the preview stays responsive.
-const MAX_PREVIEW_BLOCKS: usize = 24_000;
+/// Sized so that full builds like the 47k-block `2b2t-jesus` statue are
+/// rendered completely instead of being cut off by y-order.
+const MAX_PREVIEW_BLOCKS: usize = 1_000_000;
 
 /// Cached preview bitmap and its upload state.
 #[derive(Clone, Debug)]
@@ -158,7 +160,6 @@ where
 
     // Collect non-air blocks (deduplicated across overlapping regions).
     let mut cells: HashMap<(i32, i32, i32), [u8; 3]> = HashMap::new();
-    let mut capped = false;
     'regions: for region in &schematic.regions {
         let palette_colors: Vec<[u8; 3]> = region
             .palette
@@ -171,7 +172,6 @@ where
             };
             cells.insert((x, y, z), rgb);
             if cells.len() >= MAX_PREVIEW_BLOCKS {
-                capped = true;
                 break 'regions;
             }
         }
@@ -179,7 +179,6 @@ where
     if cells.is_empty() {
         return transparent;
     }
-    let _ = capped;
 
     let mut min_x = i32::MAX;
     let mut min_y = i32::MAX;
@@ -342,5 +341,43 @@ mod tests {
         let opaque: Vec<_> = rgba.chunks_exact(4).filter(|p| p[3] == 255).collect();
         assert!(!opaque.is_empty());
         assert!(opaque.iter().all(|p| p[0] > p[1] && p[0] > p[2]));
+    }
+
+    #[test]
+    fn tall_preview_is_not_truncated_at_old_block_cap() {
+        // 25,600 stone blocks under a green top layer: more than the old
+        // 24,000-block cap, which stopped iterating before the top layer.
+        let mut palette = Palette::new();
+        palette.add(PaletteEntry::new("minecraft:air".into(), vec![]));
+        palette.add(PaletteEntry::new("minecraft:stone".into(), vec![]));
+        palette.add(PaletteEntry::new("minecraft:diamond_block".into(), vec![]));
+        // 80 x 40 x 8 = 25,600 blocks; the top y layer is the green cap.
+        let mut ids = vec![1u32; 80 * 40 * 8];
+        let last_layer = ids.len() - 80 * 8;
+        for id in &mut ids[last_layer..] {
+            *id = 2;
+        }
+        let region = RegionInfo::from_ids(
+            "Monument".into(),
+            LocalBlockPos::new(0, 0, 0),
+            LocalBlockPos::new(80, 40, 8),
+            palette,
+            &ids,
+        )
+        .unwrap();
+        let schematic = Schematic::from_regions("Spire", vec![region]);
+        let rgba = build_schematic_preview(&schematic, 64, |entry| match entry.block_id.as_str() {
+            "minecraft:stone" => 0xE0_20_20,
+            "minecraft:diamond_block" => 0x20_E0_20,
+            _ => 0,
+        });
+        let has_green = rgba
+            .chunks_exact(4)
+            .any(|p| p[3] == 255 && p[1] > p[0] && p[1] > p[2]);
+        assert!(has_green, "top block must be visible in the preview");
+        let has_red = rgba
+            .chunks_exact(4)
+            .any(|p| p[3] == 255 && p[0] > p[1] && p[0] > p[2]);
+        assert!(has_red, "lower stone blocks must still be drawn");
     }
 }

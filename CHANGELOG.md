@@ -2,6 +2,14 @@
 
 All notable changes to Rustematica are documented here.
 
+## [1.2.2] - 2026-12-24
+
+### Fixed
+- **Full-schematic preview**: the isometric preview (`render/preview.rs`) no longer stops after 24,000 blocks in y-order, which cut off the upper half of tall builds such as the 47,363-block `2b2t-jesus` statue and showed only its base. The collection cap is now 1,000,000 blocks so the whole statue is drawn in the Schemas preview panel.
+
+### Tests
+- 145 unit tests passing (2 ignored); added a regression test with a 25,600-block build whose top layer was invisible under the old cap.
+
 ## [1.2.1] - 2026-12-24
 
 ### Added
