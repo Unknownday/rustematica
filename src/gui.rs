@@ -1,5 +1,7 @@
 //! GUI мода: общий layout используется и для отрисовки, и для кликов/прокрутки.
 
+use std::collections::HashMap;
+
 use uuid::Uuid;
 
 use crate::i18n::{
@@ -8,7 +10,7 @@ use crate::i18n::{
 };
 use crate::material_list::MaterialList;
 use crate::placement::placement::{ComparisonMode, LayerMode, PlacementMode};
-use crate::state::{MaterialCache, ModState};
+use crate::state::{MaterialCache, MaterialPresentation, ModState};
 
 pub const TAB_COUNT: usize = 6;
 pub const TAB_Y: f32 = 22.0;
@@ -22,7 +24,10 @@ pub const GAP: f32 = 4.0;
 pub const SCROLL_BUTTON_STEP: usize = 3;
 
 const LIST_TOP: f32 = 26.0;
-const MATERIALS_TOP: f32 = 38.0;
+const MATERIALS_TOP: f32 = 32.0;
+const MATERIALS_ROW_H: f32 = 18.0;
+const MATERIALS_ICON: f32 = 18.0;
+const MATERIALS_FOOTER: f32 = 14.0;
 const LIST_FOOTER: f32 = 16.0;
 const PLACEMENT_ROWS: usize = 2;
 const PLACEMENT_BTN_H: f32 = 14.0;
@@ -163,6 +168,12 @@ enum ElementKind {
     Button { enabled: bool, fill: u32 },
     Row { selected: bool },
     Text { color: u32 },
+    MaterialRow {
+        count: String,
+        icon: Option<mod_api::ItemKey>,
+        fallback_color: u32,
+        striped: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -282,27 +293,48 @@ fn layer_anchor(mode: &LayerMode) -> i32 {
     }
 }
 
+/// Short, readable schema name: file name without folders and extension.
+fn friendly_source_name(key: &str) -> String {
+    let file = key.rsplit(['/', '\\']).next().unwrap_or(key);
+    let stem = file
+        .rsplit_once('.')
+        .map(|(stem, _ext)| stem)
+        .unwrap_or(file);
+    stem.trim().to_string()
+}
+
 /// Пересчитать кэш материалов, если сменился источник (текущее размещение или выбранная схема).
 pub fn ensure_materials_cache(state: &mut ModState) {
     let lang = state.ui_language;
     let current = state.current_placement_clone();
     let (key, source_label, list) = if let Some(pl) = current {
         let schema_name = state.schema_key_of(&pl.schematic);
+        let friendly = friendly_source_name(&schema_name);
+        let source_label = if friendly.is_empty() || friendly == "schematic" {
+            format!(
+                "{} {}",
+                pick(lang, "Placement", "Размещение"),
+                short_uuid(&pl.id)
+            )
+        } else {
+            friendly
+        };
         (
             format!("p:{}", pl.id),
-            format!(
-                "{} {} ({})",
-                pick(lang, "placement", "размещение"),
-                short_uuid(&pl.id),
-                schema_name
-            ),
+            source_label,
             MaterialList::from_placement(&pl),
         )
     } else if let Some(key) = state.selected_schema.clone() {
         if let Some(schema) = state.schemas.get(&key) {
+            let friendly = friendly_source_name(&key);
+            let source_label = if friendly.is_empty() {
+                pick(lang, "Schematic", "Схема").to_string()
+            } else {
+                friendly
+            };
             (
                 format!("s:{}", key),
-                format!("{} {}", pick(lang, "schema", "схема"), key),
+                source_label,
                 MaterialList::from_schematic(schema),
             )
         } else {
@@ -318,19 +350,148 @@ pub fn ensure_materials_cache(state: &mut ModState) {
     let fresh = state
         .materials_cache
         .as_ref()
-        .map(|c| c.key == key)
+        .map(|c| c.key == key && c.source_label == source_label)
         .unwrap_or(false);
     if !fresh {
         state.materials_cache = Some(MaterialCache {
             key,
             source_label,
             list,
+            presentation: HashMap::new(),
+            presented_key: None,
         });
+    }
+}
+
+/// Humanize a block id for the rare block without a translation.
+pub fn humanize_block_id(block_id: &str) -> String {
+    let (namespace, path) = block_id.split_once(':').unwrap_or(("minecraft", block_id));
+    let words = path
+        .split(['_', '-'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut word: String = first.to_uppercase().collect();
+                    word.push_str(&chars.as_str().to_lowercase());
+                    word
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if namespace == "minecraft" {
+        words
+    } else {
+        format!("{}: {}", namespace, words)
+    }
+}
+
+/// Resolve an item key that can draw this block's icon.
+fn resolve_material_item(
+    host: &dyn mod_api::ClientHost,
+    block_id: &str,
+) -> Option<mod_api::ItemKey> {
+    for candidate in crate::item_candidates(block_id) {
+        if let Ok(ident) = mod_api::Identifier::parse(&candidate) {
+            if let Some(key) = host.item_key(&ident) {
+                return Some(key);
+            }
+        }
+    }
+    None
+}
+
+/// Block name in the game's applied language, else a readable id.
+fn block_display_name(host: &dyn mod_api::ClientHost, block_id: &str) -> String {
+    let (namespace, path) = block_id.split_once(':').unwrap_or(("minecraft", block_id));
+    let key = format!("block.{}.{}", namespace, path);
+    if let Some(name) = mod_api::prelude::ConfigClientHost::translate(host, &key) {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    humanize_block_id(block_id)
+}
+
+/// ARGB fallback colour for blocks that have no item icon.
+fn material_fallback_color(host: &dyn mod_api::ClientHost, block_id: &str) -> u32 {
+    if let Some(state) = host.block_state_id(block_id) {
+        let states = mod_api::HostBlockStates::block_states(host);
+        if let Some(map_id) = states.map_color(state) {
+            if map_id != 0 {
+                if let Some(rgba) = states.map_color_rgba((map_id << 2) | 2) {
+                    if rgba[3] != 0 {
+                        return (u32::from(rgba[3]) << 24)
+                            | (u32::from(rgba[0]) << 16)
+                            | (u32::from(rgba[1]) << 8)
+                            | u32::from(rgba[2]);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(rgb) = crate::approximate_block_rgb(block_id) {
+        return 0xFF00_0000 | rgb;
+    }
+    let mut hash = 2_166_136_261u32;
+    for byte in block_id.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    0xFF00_0000
+        | ((110 + ((hash >> 16) & 0x3F)) << 16)
+        | ((110 + ((hash >> 8) & 0x3F)) << 8)
+        | (110 + (hash & 0x3F))
+}
+
+/// Prepare localized names, item icons and fallback colours for the materials cache.
+pub fn prepare_materials_cache(host: &dyn mod_api::ClientHost, state: &mut ModState) {
+    ensure_materials_cache(state);
+    let game_lang = host
+        .client_session()
+        .client_language()
+        .unwrap_or_default();
+    let (stamp, block_ids) = {
+        let Some(cache) = state.materials_cache.as_ref() else {
+            return;
+        };
+        let stamp = format!("{}|{}", cache.key, game_lang);
+        if cache.presented_key.as_deref() == Some(stamp.as_str()) {
+            return;
+        }
+        let ids: Vec<String> = cache.list.iter().map(|e| e.block_id.clone()).collect();
+        (stamp, ids)
+    };
+    let mut presentation = HashMap::with_capacity(block_ids.len());
+    for block_id in block_ids {
+        let item = resolve_material_item(host, &block_id);
+        let name = block_display_name(host, &block_id);
+        let fallback_color = material_fallback_color(host, &block_id);
+        presentation.insert(
+            block_id,
+            MaterialPresentation {
+                name,
+                item,
+                fallback_color,
+            },
+        );
+    }
+    if let Some(cache) = state.materials_cache.as_mut() {
+        cache.presentation = presentation;
+        cache.presented_key = Some(stamp);
     }
 }
 
 fn list_visible_rows(ch: f32, top: f32) -> usize {
     (((ch - top - LIST_FOOTER) / ROW_H).floor() as usize).max(1)
+}
+
+fn materials_visible_rows(ch: f32) -> usize {
+    (((ch - MATERIALS_TOP - MATERIALS_FOOTER) / MATERIALS_ROW_H).floor() as usize).max(1)
 }
 
 /// Максимальное смещение прокрутки для вкладки.
@@ -349,7 +510,7 @@ pub fn max_scroll_for_tab(state: &ModState, tab: usize, w: f32, h: f32) -> usize
             .as_ref()
             .map(|c| c.list.unique_count())
             .unwrap_or(0)
-            .saturating_sub(list_visible_rows(ch, MATERIALS_TOP)),
+            .saturating_sub(materials_visible_rows(ch)),
         _ => 0,
     }
 }
@@ -1226,6 +1387,44 @@ fn build_verify_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32, 
     }
 }
 
+/// Group thousands in a material count (`,` in English, space in Russian).
+pub fn format_material_count(total: usize, lang: Lang) -> String {
+    let digits = total.to_string();
+    let sep = match lang {
+        Lang::En => ',',
+        Lang::Ru => ' ',
+    };
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    let len = digits.len();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push(sep);
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn material_types_label(n: usize, lang: Lang) -> String {
+    match lang {
+        Lang::En => format!("{} {}", n, if n == 1 { "type" } else { "types" }),
+        Lang::Ru => {
+            let rem100 = n % 100;
+            let rem10 = n % 10;
+            let word = if (11..=14).contains(&rem100) {
+                "типов"
+            } else if rem10 == 1 {
+                "тип"
+            } else if (2..=4).contains(&rem10) {
+                "типа"
+            } else {
+                "типов"
+            };
+            format!("{} {}", n, word)
+        }
+    }
+}
+
 fn build_materials_tab(
     lb: &mut LayoutBuilder,
     state: &ModState,
@@ -1239,8 +1438,8 @@ fn build_materials_tab(
     let cache = state.materials_cache.as_ref();
     let n = cache.map(|c| c.list.unique_count()).unwrap_or(0);
     let list_y = cy + MATERIALS_TOP;
-    let footer_y = cy + ch - LIST_FOOTER;
-    let visible = list_visible_rows(ch, MATERIALS_TOP);
+    let footer_y = cy + ch - MATERIALS_FOOTER;
+    let visible = materials_visible_rows(ch);
     let max_scroll = n.saturating_sub(visible);
     let scroll = state.ui_scroll[4].min(max_scroll);
 
@@ -1271,70 +1470,65 @@ fn build_materials_tab(
         );
         lb.text(
             cx + 8.0,
-            cy + 34.0,
+            cy + 38.0,
             fit(hint, max_chars(cw - 16.0)),
             COL_MUTED,
         );
         return;
     };
 
-    let info = either(
-        lang,
-        format!(
-            "Source: {} | {} blocks, {} types",
-            c.source_label,
-            c.list.total_blocks(),
-            c.list.unique_count()
-        ),
-        format!(
-            "Источник: {} | блоков: {}, типов: {}",
-            c.source_label,
-            c.list.total_blocks(),
-            c.list.unique_count()
-        ),
+    let info = format!(
+        "{} · {}",
+        c.source_label,
+        material_types_label(n, lang)
     );
-    lb.text(cx + 8.0, cy + 24.0, fit(&info, max_chars(cw - 16.0)), COL_DIM);
+    lb.text(cx + 8.0, cy + 21.0, fit(&info, max_chars(cw - 16.0)), COL_DIM);
 
     if n == 0 {
         lb.text(
-            cx + 10.0,
+            cx + 8.0,
             list_y + 4.0,
             pick(lang, "No materials (empty schematic).", "Нет материалов (пустая схема)."),
             COL_MUTED,
         );
     } else {
+        let row_x = cx + 6.0;
+        let row_w = cw - 12.0;
         for (di, entry) in c.list.iter().enumerate().skip(scroll).take(visible) {
-            let label = format!("{}. {}  x{}", di + 1, entry.block_id, entry.total);
-            let ry = list_y + (di - scroll) as f32 * ROW_H;
-            lb.text(
-                cx + 10.0,
-                ry + 3.0,
-                fit(&label, max_chars(cw - 20.0)),
-                if entry.total > 0 { COL_TEXT } else { COL_MUTED },
-            );
+            let ry = list_y + (di - scroll) as f32 * MATERIALS_ROW_H;
+            let pres = c.presentation.get(&entry.block_id);
+            let name = pres
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| humanize_block_id(&entry.block_id));
+            let count = format!("×{}", format_material_count(entry.total, lang));
+            let count_w = count.chars().count() as f32 * CHAR_W;
+            let name_w = (row_w - 24.0 - count_w - 8.0).max(20.0);
+            let label = fit(&name, max_chars(name_w));
+            lb.elements.push(GuiElement {
+                rect: [row_x, ry, row_w, MATERIALS_ROW_H],
+                label,
+                action: None,
+                kind: ElementKind::MaterialRow {
+                    count,
+                    icon: pres.and_then(|p| p.item),
+                    fallback_color: pres.map(|p| p.fallback_color).unwrap_or(0xFF8A_8FA8),
+                    striped: di % 2 == 1,
+                },
+            });
         }
     }
 
     let foot = if n == 0 {
         pick(lang, "No entries", "Нет записей").to_string()
     } else {
-        either(
-            lang,
-            format!(
-                "{}-{} of {} | wheel or Up/Down to scroll",
-                scroll + 1,
-                (scroll + visible).min(n),
-                n
-            ),
-            format!(
-                "{}-{} из {} | колесо или Вверх/Вниз",
-                scroll + 1,
-                (scroll + visible).min(n),
-                n
-            ),
-        )
+        format!("{}-{} / {}", scroll + 1, (scroll + visible).min(n), n)
     };
-    lb.text(cx + 8.0, footer_y, fit(&foot, max_chars(cw - 16.0)), COL_MUTED);
+    lb.text(
+        cx + 8.0,
+        footer_y + 2.0,
+        fit(&foot, max_chars(cw - 16.0)),
+        COL_MUTED,
+    );
 }
 
 fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32, cw: f32) {
@@ -1458,8 +1652,8 @@ pub fn tooltip_text(lang: Lang, action: &GuiAction) -> String {
         ).into(),
         GuiAction::SwitchTab(4) => pick(
             lang,
-            "Materials: material list of the current placement (or selected schema), grouped by block type with total counts.",
-            "Материалы: список материалов текущего размещения (или выбранной схемы), сгруппированный по типам блоков с количеством.",
+            "Materials: block icons, names and total counts for the current placement (or selected schema). Scroll with the wheel or Up/Down.",
+            "Материалы: иконки блоков, названия и общее количество для текущего размещения (или выбранной схемы). Прокрутка колесом или кнопками Вверх/Вниз.",
         ).into(),
         GuiAction::SwitchTab(_) => pick(
             lang,
@@ -2044,6 +2238,32 @@ pub fn render_gui(
             ElementKind::Text { color } => {
                 draw.text(&el.label, [el.rect[0], el.rect[1]], *color, false);
             }
+            ElementKind::MaterialRow {
+                count,
+                icon,
+                fallback_color,
+                striped,
+            } => {
+                let [x, y, rw, _rh] = el.rect;
+                if *striped {
+                    draw.fill(el.rect, 0xFF12_1426);
+                }
+                // Fixed-size slot behind the block icon keeps all rows aligned.
+                let slot = [x, y, MATERIALS_ICON, MATERIALS_ICON];
+                draw.fill(slot, 0xFF1B_1E31);
+                draw.fill([x, y, MATERIALS_ICON, 1.0], 0xFF25_2A44);
+                if let Some(item) = icon {
+                    let _ = draw.item(*item, [x + 1.0, y + 1.0], MATERIALS_ICON - 2.0);
+                } else {
+                    let c = *fallback_color;
+                    draw.fill([x + 4.0, y + 4.0, 10.0, 10.0], c);
+                    draw.fill([x + 4.0, y + 4.0, 10.0, 2.0], brighten(c, 28));
+                    draw.fill([x + 4.0, y + 10.0, 10.0, 4.0], 0x40000000);
+                }
+                draw.text(&el.label, [x + 24.0, y + 5.0], COL_TEXT, false);
+                let count_w = count.chars().count() as f32 * CHAR_W;
+                draw.text(count, [x + rw - count_w - 2.0, y + 5.0], COL_DIM, false);
+            }
         }
     }
 
@@ -2291,12 +2511,14 @@ mod tests {
         ensure_materials_cache(&mut state);
         let cache = state.materials_cache.clone().unwrap();
         assert!(cache.key.starts_with("p:"));
+        assert_eq!(cache.source_label, "alpha");
         assert_eq!(cache.list.total_blocks(), 1);
         state.current_placement = None;
         state.select_schema("beta");
         ensure_materials_cache(&mut state);
         let cache = state.materials_cache.clone().unwrap();
         assert_eq!(cache.key, "s:beta");
+        assert_eq!(cache.source_label, "beta");
         assert_eq!(cache.list.total_blocks(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2570,7 +2792,10 @@ mod tests {
                 let layout = build_layout(&state, w, h);
                 for el in &layout {
                     match &el.kind {
-                        ElementKind::Tab { .. } | ElementKind::Button { .. } | ElementKind::Row { .. } => {}
+                        ElementKind::Tab { .. }
+                        | ElementKind::Button { .. }
+                        | ElementKind::Row { .. }
+                        | ElementKind::MaterialRow { .. } => {}
                         ElementKind::Text { .. } => continue,
                     }
                     if tab != 5 && !matches!(el.kind, ElementKind::Tab { .. }) {
@@ -2662,6 +2887,171 @@ mod tests {
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn humanize_block_ids_counts_and_type_labels() {
+        assert_eq!(humanize_block_id("minecraft:stone"), "Stone");
+        assert_eq!(
+            humanize_block_id("minecraft:oak_wall_sign"),
+            "Oak Wall Sign"
+        );
+        assert_eq!(
+            humanize_block_id("mymod:machine_casing"),
+            "mymod: Machine Casing"
+        );
+        assert_eq!(format_material_count(59, Lang::En), "59");
+        assert_eq!(format_material_count(6773, Lang::En), "6,773");
+        assert_eq!(format_material_count(6773, Lang::Ru), "6 773");
+        assert_eq!(format_material_count(47_363, Lang::En), "47,363");
+        assert_eq!(format_material_count(1_000_000, Lang::Ru), "1 000 000");
+        assert_eq!(material_types_label(1, Lang::En), "1 type");
+        assert_eq!(material_types_label(3, Lang::En), "3 types");
+        assert_eq!(material_types_label(1, Lang::Ru), "1 тип");
+        assert_eq!(material_types_label(3, Lang::Ru), "3 типа");
+        assert_eq!(material_types_label(5, Lang::Ru), "5 типов");
+        assert_eq!(material_types_label(11, Lang::Ru), "11 типов");
+        assert_eq!(material_types_label(21, Lang::Ru), "21 тип");
+    }
+
+    fn state_with_two_material_types() -> (ModState, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "rustematica_mats_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut stone_palette = Palette::new();
+        stone_palette.add(PaletteEntry::new("minecraft:air".into(), vec![]));
+        stone_palette.add(PaletteEntry::new("minecraft:stone".into(), vec![]));
+        let stone_region = RegionInfo::from_ids(
+            "Stone".into(),
+            LocalBlockPos::new(0, 0, 0),
+            LocalBlockPos::new(2, 1, 1),
+            stone_palette,
+            &[1, 0],
+        )
+        .unwrap();
+        let mut oak_palette = Palette::new();
+        oak_palette.add(PaletteEntry::new("minecraft:air".into(), vec![]));
+        oak_palette.add(PaletteEntry::new("minecraft:oak_planks".into(), vec![]));
+        let oak_region = RegionInfo::from_ids(
+            "Oak".into(),
+            LocalBlockPos::new(3, 0, 0),
+            LocalBlockPos::new(2, 1, 1),
+            oak_palette,
+            &[1, 0],
+        )
+        .unwrap();
+        let schematic = Schematic::from_regions("Mixed", vec![stone_region, oak_region]);
+        let bytes = schematic.to_litematic().unwrap();
+        let mut state = ModState::new();
+        state.set_storage(dir.clone());
+        state.load_schematic(&bytes, "house.litematic").unwrap();
+        state.select_schema("house");
+        state.current_tab = 4;
+        ensure_materials_cache(&mut state);
+        (state, dir)
+    }
+
+    fn material_rows(state: &ModState, w: f32, h: f32) -> Vec<(String, String)> {
+        build_layout(state, w, h)
+            .into_iter()
+            .filter_map(|e| match &e.kind {
+                ElementKind::MaterialRow { count, .. } => Some((e.label.clone(), count.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn materials_tab_shows_icon_rows_names_and_counts_without_clutter() {
+        let (mut state, dir) = state_with_two_material_types();
+        let w = 426.0;
+        let h = 240.0;
+
+        // Without runtime presentation the fallback names are still humanized.
+        let rows = material_rows(&state, w, h);
+        assert_eq!(
+            rows,
+            vec![
+                ("Oak Planks".to_string(), "×1".to_string()),
+                ("Stone".to_string(), "×1".to_string()),
+            ]
+        );
+        let layout = build_layout(&state, w, h);
+        let texts: Vec<&str> = layout
+            .iter()
+            .filter(|e| matches!(e.kind, ElementKind::Text { .. }))
+            .map(|e| e.label.as_str())
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("house") && t.contains("2 types")),
+            "simplified subtitle missing: {texts:?}"
+        );
+        assert!(texts.iter().any(|t| *t == "1-2 / 2"), "compact footer: {texts:?}");
+        assert!(texts.iter().all(|t| !t.contains("minecraft:")));
+        assert!(texts.iter().all(|t| !t.contains("Source:")));
+
+        // Insert localized names/fallback colours as the runtime host would.
+        {
+            let cache = state.materials_cache.as_mut().unwrap();
+            cache.presentation.insert(
+                "minecraft:oak_planks".into(),
+                MaterialPresentation {
+                    name: "Дубовые доски".into(),
+                    item: None,
+                    fallback_color: 0xFFB0_9050,
+                },
+            );
+            cache.presentation.insert(
+                "minecraft:stone".into(),
+                MaterialPresentation {
+                    name: "Камень".into(),
+                    item: None,
+                    fallback_color: 0xFF80_8080,
+                },
+            );
+        }
+        state.ui_language = Lang::Ru;
+        let rows = material_rows(&state, w, h);
+        assert_eq!(
+            rows,
+            vec![
+                ("Дубовые доски".to_string(), "×1".to_string()),
+                ("Камень".to_string(), "×1".to_string()),
+            ]
+        );
+        let layout = build_layout(&state, w, h);
+        let win = window_rect(w, h, state.gui_window_offset);
+        let material_rows: Vec<&GuiElement> = layout
+            .iter()
+            .filter(|e| matches!(e.kind, ElementKind::MaterialRow { .. }))
+            .collect();
+        assert_eq!(material_rows.len(), 2);
+        for row in &material_rows {
+            assert!(row.rect[0] >= win[0] && row.rect[0] + row.rect[2] <= win[0] + win[2]);
+            let max_name = max_chars(row.rect[2] - 24.0 - 8.0);
+            assert!(row.label.chars().count() <= max_name);
+        }
+        let texts: Vec<&str> = layout
+            .iter()
+            .filter(|e| matches!(e.kind, ElementKind::Text { .. }))
+            .map(|e| e.label.as_str())
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("house") && t.contains("2 типа")),
+            "localized subtitle missing: {texts:?}"
+        );
+        // Every row has a count in its own column, and long names are truncated to fit.
+        assert!(material_rows.iter().all(|r| matches!(
+            &r.kind,
+            ElementKind::MaterialRow { count, .. } if count.starts_with('×')
+        )));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

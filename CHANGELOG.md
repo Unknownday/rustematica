@@ -2,6 +2,19 @@
 
 All notable changes to Rustematica are documented here.
 
+## [1.4.0] - 2026-12-24
+
+### Added
+- **Block icons in the Materials tab**: every material row now shows the block's real item icon, rendered by the game (`DrawContext::item`) from the runtime item registry (`item_key`). Blocks whose item id differs from the block id (wall signs, wall torches, banners, crops, fluids, etc.) are matched through `item_candidates`; blocks without an item get a map-colour fallback swatch. No Minecraft/Mojang game-data tables are embedded.
+- **Localized block names**: material names come from the game's applied language (`block.<namespace>.<path>` via `translate`, refreshed after resource reloads and language changes), with a readable humanized fallback for untranslated/modded ids.
+- **Count formatting**: material totals are grouped by thousands (comma in English: `×47,363`; space in Russian: `×39 138`).
+
+### Changed
+- **Simplified Materials tab**: rows now contain only a fixed icon slot, the block name and a right-aligned count (`×6 773`) with subtle alternating stripes. Removed the row numbers, raw `minecraft:` ids and `x` prefix; the header shows a compact source name and localized type count (`2b2t-jesus · 9 типов`, with Russian plural forms) and the footer is reduced to `1-6 / 9`. Scrolling with the wheel or Up/Down is unchanged.
+
+### Tests
+- 155 unit tests passing (2 ignored); added tests for humanized block ids, count grouping and Russian plural forms, the simplified Materials layout (icons/presentation, localized names, clean counts, compact subtitle/footer, no raw ids) and row truncation/bounds. Live-verified in Horizon 26.4.1 in English and Russian with the `2b2t-jesus` placement: all 9 block icons render (including wall sign, snow, torches) and scrolling works.
+
 ## [1.3.0] - 2026-12-24
 
 ### Added

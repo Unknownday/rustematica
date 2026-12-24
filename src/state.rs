@@ -41,6 +41,17 @@ pub struct ComparisonCache {
     pub fingerprint: u64,
 }
 
+/// Презентация материала в GUI: локализованное имя, иконка предмета и цвет-заглушка.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialPresentation {
+    /// Отображаемое имя блока на языке игры.
+    pub name: String,
+    /// Предмет для отрисовки настоящей иконки блока (если он есть в реестре).
+    pub item: Option<mod_api::ItemKey>,
+    /// Цвет ARGB для заглушки, если у блока нет предмета.
+    pub fallback_color: u32,
+}
+
 /// Кэш списка материалов для GUI (пересчитывается при смене источника).
 #[derive(Clone, Debug)]
 pub struct MaterialCache {
@@ -50,6 +61,10 @@ pub struct MaterialCache {
     pub source_label: String,
     /// Агрегированный список материалов.
     pub list: MaterialList,
+    /// Презентация по `block_id` (имя, иконка, цвет).
+    pub presentation: HashMap<String, MaterialPresentation>,
+    /// Ключ источника и язык игры, для которых подготовлена презентация.
+    pub presented_key: Option<String>,
 }
 
 /// Отпечаток файла схемы (размер + время изменения) для авто-обновления.
@@ -1514,6 +1529,8 @@ mod tests {
             key: format!("p:{placement_id}"),
             source_label: "test".into(),
             list: MaterialList::new(),
+            presentation: HashMap::new(),
+            presented_key: None,
         });
 
         // Заменяем файл схемой большего размера.

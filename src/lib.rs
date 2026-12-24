@@ -37,8 +37,8 @@ use crate::compare::block_state::CellStatus;
 use crate::compare::report::ComparisonReport;
 use crate::compare::scan::{scan_placement_detailed, HostWorldProvider, ScanProgress};
 use crate::gui::{
-    apply_scroll, ensure_materials_cache, hit_test_gui, render_gui, GuiAction, SCROLL_BUTTON_STEP,
-    TAB_COUNT, WHEEL_STEP,
+    apply_scroll, ensure_materials_cache, hit_test_gui, prepare_materials_cache, render_gui,
+    GuiAction, SCROLL_BUTTON_STEP, TAB_COUNT, WHEEL_STEP,
 };
 use crate::i18n::{either, pick, Lang};
 use crate::interaction::easy_place::PlaceTarget;
@@ -2491,6 +2491,10 @@ impl Hooks for SchematicHooks {
             if let Some(cache) = state.preview_cache.as_mut() {
                 cache.uploaded = false;
             }
+            // Block names follow the game language, which a resource reload may change.
+            if let Some(cache) = state.materials_cache.as_mut() {
+                cache.presented_key = None;
+            }
         }
         let _ = host;
         if let Ok(mut sync) = self.section_sync.lock() {
@@ -3080,7 +3084,7 @@ impl Hooks for SchematicHooks {
         let mut state = self.state.lock().unwrap();
         let now = std::time::Instant::now();
         crate::gui::update_gui_hover(&mut state, mouse, w, h, now);
-        ensure_materials_cache(&mut state);
+        prepare_materials_cache(host, &mut state);
         render_gui(&mut *event.draw, &state, w, h, mouse);
     }
 }
