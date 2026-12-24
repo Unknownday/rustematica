@@ -2,7 +2,7 @@
 
 All notable changes to Rustematica are documented here.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-24
 
 ### Added
 - **Block outline toggle in the menu**: Settings tab now has a dedicated **Block outline: ON/OFF** button (`show_block_outline`). Besides the small-placement ghost edges it now also draws thin outlines around huge section-mesh schematic blocks near the camera (nearest blocks first, shared frame line budget, neutral light-blue colour with Compare off and status colours with Compare on).

@@ -41,7 +41,7 @@ Current automated coverage (**141 tests** in `cargo test --lib`, including the i
 - **Commands** (`commands.rs`): command root + `/rtm` alias parsing, coordinates with `~`, usage tree.
 - **Integration** (`src/integration_tests.rs`, run by `cargo test --lib`): world capture -> save -> reload preserving variant block states.
 
-## Live acceptance checklist (verified in Horizon 26.4.1, launcher 0.2.117, mod 1.1.1)
+## Live acceptance checklist (verified in Horizon 26.4.1, launcher 0.2.117, mod 1.2.0)
 
 - [x] `.hmod` installs and builds with `horizon-launcher native-build --trust-native-code`; `horizon-mod.toml` pins identify the port (`ported_from = litematica 0.40.1`, LGPL-3.0-only) and Horizon `fe2aeab`.
 - [x] Mod appears in Mods list with icon/name/description; enabled in `horizon-mods.txt` as `mod.rustematica:true`.
@@ -60,4 +60,4 @@ Current automated coverage (**141 tests** in `cargo test --lib`, including the i
 - [x] User state is preserved; live tests use isolated `APPDATA`/`HORIZON_HOME`.
 - [x] Packaged `.hmod` contains no Minecraft/Mojang generated model/sprite/default-state tables.
 - [x] Old-format (1.20-style) schematic with `barrier`, partial `oak_stairs`, partial `player_head` and renamed `grass` verifies 100% against 26.4.1 world states.
-- [x] LICENSE is the GNU LGPL v3.0 text (same as Litematica); README, COMPATIBILITY, CHANGELOG and docs describe the port and the 1.1.1 architecture.
+- [x] LICENSE is the GNU LGPL v3.0 text (same as Litematica); README, COMPATIBILITY, CHANGELOG and docs describe the port and the 1.2.0 architecture.

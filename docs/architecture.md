@@ -19,7 +19,7 @@ render/
   block_models.rs   runtime blockstate/model resolver for small placements
   index.rs          spatial render index (16³ sections) for small placements
   section_geometry.rs  huge-placement full-detail textured chunk-section quads (Litematica-style)
-  lod.rs            legacy/coarse LOD helpers retained from earlier experiments (unused by 1.1.1 rendering)
+  lod.rs            legacy/coarse LOD helpers retained from earlier experiments (unused by 1.2.0 rendering)
   overlays.rs       origin marker, region outline, selection/box lines
   baked.rs          status alpha/colours and tint helpers
 schema_files.rs     file picker (worker thread), import copy with collision handling, open schemas folder
