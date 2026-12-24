@@ -1431,79 +1431,6 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
             (lang_label.into(), GuiAction::ToggleLanguage, true, COL_BTN),
         ],
     );
-    let storage = state.storage.base_dir.display().to_string();
-    let storage_line = either(
-        lang,
-        format!("Storage: {}", storage),
-        format!("Хранилище: {}", storage),
-    );
-    lb.text(
-        cx + 8.0,
-        cy + 92.0,
-        fit(&storage_line, max_chars(cw - 16.0)),
-        COL_DIM,
-    );
-    let world_state = state
-        .world_state_file
-        .as_ref()
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| pick(lang, "(not in world)", "(не в мире)").to_string());
-    let world_line = either(
-        lang,
-        format!("World schematics: {}", world_state),
-        format!("Схемы мира: {}", world_state),
-    );
-    lb.text(
-        cx + 8.0,
-        cy + 103.0,
-        fit(&world_line, max_chars(cw - 16.0)),
-        COL_DIM,
-    );
-    let state_line = either(
-        lang,
-        format!(
-            "Schemas: {} | Placements: {} | In world: {} | Dimension: {}",
-            state.schemas.len(),
-            state.placements.len(),
-            yes_no(lang, state.in_world),
-            state.dimension.strip_prefix("minecraft:").unwrap_or(&state.dimension)
-        ),
-        format!(
-            "Схем: {} | Размещений: {} | В мире: {} | Измерение: {}",
-            state.schemas.len(),
-            state.placements.len(),
-            yes_no(lang, state.in_world),
-            state.dimension.strip_prefix("minecraft:").unwrap_or(&state.dimension)
-        ),
-    );
-    lb.text(
-        cx + 8.0,
-        cy + 114.0,
-        fit(&state_line, max_chars(cw - 16.0)),
-        COL_DIM,
-    );
-    let keys_line = pick(
-        lang,
-        "Keys: Options > Controls > Rustematica",
-        "Клавиши: Настройки > Управление > Rustematica",
-    );
-    lb.text(
-        cx + 8.0,
-        cy + 125.0,
-        fit(keys_line, max_chars(cw - 16.0)),
-        COL_MUTED,
-    );
-    let defaults_line = pick(
-        lang,
-        "Defaults: O N R M ]/[ K C G/H | wheel scrolls",
-        "По умолч.: O N R M ]/[ K C G/H | колесо",
-    );
-    lb.text(
-        cx + 8.0,
-        cy + 136.0,
-        fit(defaults_line, max_chars(cw - 16.0)),
-        COL_MUTED,
-    );
 }
 
 /// Long-hover description for an actionable GUI element.
@@ -1536,8 +1463,8 @@ pub fn tooltip_text(lang: Lang, action: &GuiAction) -> String {
         ).into(),
         GuiAction::SwitchTab(_) => pick(
             lang,
-            "Settings: ghost opacity, Easy Place throttle, region/block outline, origin marker, language, saving state and storage paths.",
-            "Настройки: прозрачность призраков, задержка Easy Place, контур региона/блоков, метка начала, язык, сохранение состояния и пути хранения.",
+            "Settings: ghost opacity, Easy Place throttle, region/block outline, origin marker, language, saving state and reloading schemas.",
+            "Настройки: прозрачность призраков, задержка Easy Place, контур региона/блоков, метка начала, язык, сохранение состояния и перезагрузка схем.",
         ).into(),
         GuiAction::ScrollUp => pick(
             lang,
@@ -2700,5 +2627,41 @@ mod tests {
         assert_eq!(tab_label(Lang::Ru, 5), "Настройки");
         // Out-of-range indexes clamp instead of panicking.
         assert_eq!(tab_label(Lang::Ru, 99), "Настройки");
+    }
+
+    #[test]
+    fn settings_tab_has_no_diagnostic_info_lines() {
+        let (mut state, dir) = state_with_two_schemas();
+        let id = state.placement_ids()[0];
+        state.current_placement = Some(id);
+        state.current_tab = 5;
+        let w = 426.0;
+        let h = 240.0;
+        for lang in [Lang::En, Lang::Ru] {
+            state.ui_language = lang;
+            let labels: Vec<String> = build_layout(&state, w, h)
+                .into_iter()
+                .filter(|e| matches!(e.kind, ElementKind::Text { .. }))
+                .map(|e| e.label)
+                .collect();
+            for banned in [
+                "Storage:",
+                "World schematics:",
+                "Schemas:",
+                "Keys:",
+                "Defaults:",
+                "Хранилище:",
+                "Схемы мира:",
+                "Схем:",
+                "Клавиши:",
+                "По умолч.:",
+            ] {
+                assert!(
+                    labels.iter().all(|l| !l.starts_with(banned)),
+                    "{lang:?} Settings tab still shows diagnostic line '{banned}': {labels:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

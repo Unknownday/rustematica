@@ -11,9 +11,10 @@ All notable changes to Rustematica are documented here.
 
 ### Changed
 - Settings tab rows are laid out as three buttons per row (outline toggles, then Save state / Reload schemas / Language) so Russian and English labels are shown in full without truncation.
+- Removed the diagnostic info block from the bottom of the **Settings** tab (`Storage: ...`, `World schematics: ...`, `Schemas: ... | Placements: ... | In world: ... | Dimension: ...`, `Keys: ...`, `Defaults: ...`); the tab now contains only the mod's controls and summaries.
 
 ### Tests
-- 152 unit tests passing (2 ignored); added tests for language detection/override, localized labels, tooltip coverage for every `GuiAction`, long-hover delay and reset, tooltip wrapping/clamping and Russian/English layout fit at the default window size.
+- 153 unit tests passing (2 ignored); added tests for language detection/override, localized labels, tooltip coverage for every `GuiAction`, long-hover delay and reset, tooltip wrapping/clamping, Russian/English layout fit at the default window size and absence of the removed Settings diagnostic lines.
 
 ## [1.2.2] - 2026-12-24
 

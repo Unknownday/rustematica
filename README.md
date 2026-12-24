@@ -62,7 +62,7 @@ The mod compiles against the Horizon native SDK (`horizon-mod-api`). In the deve
 cargo test
 ```
 
-The automated suite covers 152 tests (format/NBT/litematic/sponge parsing, capture, placements/layers, verification, materials, models, section geometry, schema import/copy/collision handling, GUI layout/buttons/preview, schematic preview rasterisation, huge block outlines, per-world persistence and legacy migration, commands, integration). Release package contents:
+The automated suite covers 153 tests (format/NBT/litematic/sponge parsing, capture, placements/layers, verification, materials, models, section geometry, schema import/copy/collision handling, GUI layout/buttons/preview, schematic preview rasterisation, huge block outlines, per-world persistence and legacy migration, commands, integration). Release package contents:
 
 ```text
 horizon-mod.toml, icon.png, Cargo.toml, Cargo.lock, LICENSE, README.md, assets/**, src/**
@@ -196,7 +196,7 @@ Rustematica is a native Rust port of **Litematica** by **masa** (reference sourc
 cargo test
 ```
 
-Автоматический набор — 152 тестов (форматы/NBT/litematic/sponge, сохранение схем, размещения/слои, проверка мира, материалы, модели, геометрия секций, импорт/копирование/коллизии схем, вёрстка GUI и кнопки, сохранение состояния и миграция, команды, интеграционный тест). Состав релизного пакета `.hmod`: `dist/rustematica-1.3.0.hmod` (`horizon-mod.toml`, `icon.png`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `assets/**`, `src/**`).
+Автоматический набор — 153 теста (форматы/NBT/litematic/sponge, сохранение схем, размещения/слои, проверка мира, материалы, модели, геометрия секций, импорт/копирование/коллизии схем, вёрстка GUI и кнопки, сохранение состояния и миграция, команды, интеграционный тест). Состав релизного пакета `.hmod`: `dist/rustematica-1.3.0.hmod` (`horizon-mod.toml`, `icon.png`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `assets/**`, `src/**`).
 
 ### Удаление
 
