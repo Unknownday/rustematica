@@ -330,6 +330,13 @@ impl FileStorage {
         if let Some(v) = value.get_i64("gui_scale") {
             config.gui_scale = v.clamp(1, 16) as i32;
         }
+        if let Some(v) = value.get_str("language") {
+            config.language = match v.trim().to_ascii_lowercase().as_str() {
+                "en" => "en".into(),
+                "ru" => "ru".into(),
+                _ => "auto".into(),
+            };
+        }
         Some(config)
     }
 
@@ -350,6 +357,7 @@ impl FileStorage {
             ("schema_description", Json::String(config.schema_description.clone())),
             ("last_opened", Json::Int(config.last_opened as i64)),
             ("gui_scale", Json::Int(config.gui_scale as i64)),
+            ("language", Json::String(config.language.clone())),
         ]);
         write_atomic(&self.config_path(), value.to_string_pretty().as_bytes())
     }

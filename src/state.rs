@@ -9,6 +9,8 @@ use crate::compare::report::ComparisonReport;
 use crate::compare::scan::{ScanProgress, ScannedCell};
 use crate::config::ConfigState;
 use crate::editor::history::History;
+use crate::gui::GuiAction;
+use crate::i18n::Lang;
 use crate::interaction::easy_place::EasyPlaceState;
 use crate::json::{parse_json, Json};
 use crate::material_list::MaterialList;
@@ -181,6 +183,12 @@ pub struct ModState {
     pub gui_window_offset: [f32; 2],
     /// True while the floating window title bar is being dragged.
     pub gui_window_dragging: bool,
+    /// Effective UI language (config override or the game's own language).
+    pub ui_language: Lang,
+    /// Actionable element currently under the mouse, for long-hover tooltips.
+    pub ui_hover_action: Option<GuiAction>,
+    /// Start time of the current hover (tooltip appears after a delay).
+    pub ui_hover_since: Option<std::time::Instant>,
     /// Set by the window close button; handled on the next client tick where
     /// the host is mutable.
     pub close_screen_requested: bool,
@@ -341,6 +349,9 @@ impl ModState {
             ui_scroll: [0; 6],
             gui_window_offset: [0.0, 0.0],
             gui_window_dragging: false,
+            ui_language: Lang::En,
+            ui_hover_action: None,
+            ui_hover_since: None,
             close_screen_requested: false,
             status_message: None,
             verify_tick_counter: 0,
@@ -886,6 +897,8 @@ impl ModState {
         self.world_id = None;
         self.in_world = false;
         self.gui_window_dragging = false;
+        self.ui_hover_action = None;
+        self.ui_hover_since = None;
         self.close_screen_requested = false;
         self.world_state_file = None;
         self.world_label = None;

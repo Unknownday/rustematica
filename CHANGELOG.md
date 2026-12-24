@@ -2,6 +2,19 @@
 
 All notable changes to Rustematica are documented here.
 
+## [1.3.0] - 2026-12-24
+
+### Added
+- **Russian localization of the mod menu**: every tab, button, row, hint, status line and preview label is translated into Russian (`src/i18n.rs`). The effective language follows the game language automatically when `config.json` has `"language": "auto"` (default), and `"en"` / `"ru"` override it. A `Language: RU` / `Язык: EN` button on the **Settings** tab switches the interface language immediately and saves the choice to `config.json`.
+- **Long-hover tooltips**: hovering an actionable control for 650 ms shows a localized help box describing what it does (all six tabs, every button and row, steppers, layer modes, movement, shifts, toggles, language switch, close button); disabled buttons explain what is needed to enable them. Moving to another control, clicking or leaving the window hides the tooltip and restarts the delay. The box wraps to the screen width and is clamped inside the screen.
+- **Larger floating menu**: the centred draggable window grew from ~371 x 208 to ~410 x 224 GUI pixels at the default screen size (clamped to 320..600 x 206..400 and kept inside the screen), with a compact 14 px placement button height so all rows of the **Places** tab fit without overflow.
+
+### Changed
+- Settings tab rows are laid out as three buttons per row (outline toggles, then Save state / Reload schemas / Language) so Russian and English labels are shown in full without truncation.
+
+### Tests
+- 152 unit tests passing (2 ignored); added tests for language detection/override, localized labels, tooltip coverage for every `GuiAction`, long-hover delay and reset, tooltip wrapping/clamping and Russian/English layout fit at the default window size.
+
 ## [1.2.2] - 2026-12-24
 
 ### Fixed

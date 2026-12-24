@@ -6,6 +6,7 @@ pub mod editor;
 pub mod errors;
 pub mod gui;
 pub mod hotkeys;
+pub mod i18n;
 pub mod ids;
 pub mod keybinds;
 pub mod interaction;
@@ -39,6 +40,7 @@ use crate::gui::{
     apply_scroll, ensure_materials_cache, hit_test_gui, render_gui, GuiAction, SCROLL_BUTTON_STEP,
     TAB_COUNT, WHEEL_STEP,
 };
+use crate::i18n::{either, pick, Lang};
 use crate::interaction::easy_place::PlaceTarget;
 use crate::placement::placement::{ComparisonMode, LayerMode, Placement, PlacementMode, RenderStyle};
 use crate::schematic::transform::LocalBlockPos;
@@ -91,6 +93,21 @@ const AUTO_VERIFY_SUBSTEP_CELLS: usize = 256;
 const AUTO_SCHEMA_REFRESH_TICKS: i32 = 40;
 /// РЁР°Рі РёР·РјРµРЅРµРЅРёСЏ РїСЂРѕР·СЂР°С‡РЅРѕСЃС‚Рё.
 const OPACITY_STEP: i32 = 15;
+
+/// Определить эффективный язык интерфейса по `config.json` и языку игры.
+/// Вызывать только в мире: `client_session()` недоступен в фазе Setup.
+fn refresh_ui_language(host: &dyn mod_api::ClientHost, state: &mut ModState) {
+    let setting = state.config.get().language;
+    let game = host.client_session().client_language();
+    state.ui_language = crate::i18n::resolve_language(&setting, game.as_deref());
+}
+
+/// Язык интерфейса только по `config.json` (без обращения к игровой сессии);
+/// безопасно в `client_setup`, где мир ещё не создан.
+fn refresh_ui_language_from_config(state: &mut ModState) {
+    let setting = state.config.get().language;
+    state.ui_language = crate::i18n::resolve_language(&setting, None);
+}
 
 fn short_uuid(id: &Uuid) -> String {
     id.to_string().chars().take(8).collect()
@@ -421,14 +438,18 @@ fn load_all_schemas_with_host(
 /// it immediately and select it for the next Add placement.
 fn finish_schema_import(host: &dyn mod_api::ClientHost, state: &mut ModState, source: &std::path::Path) {
     use crate::schema_files::ImportOutcome;
+    let lang = state.ui_language;
     let schemas_dir = state.storage.schemas_dir();
     match crate::schema_files::import_schema_file(source, &schemas_dir) {
         Ok(ImportOutcome::Imported { dest, file_name }) => {
             let summary = load_all_schemas_with_host(host, state);
             if let Some((_, why)) = summary.failed.iter().find(|(file, _)| file == &file_name) {
                 let _ = std::fs::remove_file(&dest);
-                state.status_message =
-                    Some(format!("Import failed: {file_name} could not be loaded: {why}"));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Import failed: {file_name} could not be loaded: {why}"),
+                    format!("Ошибка импорта: не удалось загрузить {file_name}: {why}"),
+                ));
                 return;
             }
             let selected = state.select_schema(&file_name);
@@ -436,10 +457,17 @@ fn finish_schema_import(host: &dyn mod_api::ClientHost, state: &mut ModState, so
                 let _ = state.save_persistent_state();
                 ensure_materials_cache(state);
             }
-            state.status_message = Some(format!(
-                "Imported {file_name} into schemas{}. Press Add placement.",
-                if selected { " and selected it" } else { "" }
-            ));
+            state.status_message = Some(if lang == Lang::Ru {
+                format!(
+                    "Импортировано {file_name} в схемы{}. Нажмите Добавить размещение.",
+                    if selected { " и схема выбрана" } else { "" }
+                )
+            } else {
+                format!(
+                    "Imported {file_name} into schemas{}. Press Add placement.",
+                    if selected { " and selected it" } else { "" }
+                )
+            });
         }
         Ok(ImportOutcome::AlreadyPresent { file_name }) => {
             let _ = load_all_schemas_with_host(host, state);
@@ -448,13 +476,24 @@ fn finish_schema_import(host: &dyn mod_api::ClientHost, state: &mut ModState, so
                 let _ = state.save_persistent_state();
                 ensure_materials_cache(state);
             }
-            state.status_message = Some(format!(
-                "{file_name} is already in the schemas folder{}",
-                if selected { " (selected)" } else { "" }
-            ));
+            state.status_message = Some(if lang == Lang::Ru {
+                format!(
+                    "{file_name} уже есть в папке схем{}",
+                    if selected { " (схема выбрана)" } else { "" }
+                )
+            } else {
+                format!(
+                    "{file_name} is already in the schemas folder{}",
+                    if selected { " (selected)" } else { "" }
+                )
+            });
         }
         Err(why) => {
-            state.status_message = Some(format!("Import failed: {why}"));
+            state.status_message = Some(either(
+                lang,
+                format!("Import failed: {why}"),
+                format!("Ошибка импорта: {why}"),
+            ));
         }
     }
 }
@@ -482,16 +521,32 @@ fn verify_placement(host: &dyn mod_api::ClientHost, state: &mut ModState, id: Uu
         return false;
     };
     if pl.dimension != state.dimension {
-        state.status_message = Some(format!(
-            "Verify: placement is in {}, current dimension is {}",
-            short_dim(&pl.dimension),
-            short_dim(&state.dimension)
+        let lang = state.ui_language;
+        state.status_message = Some(either(
+            lang,
+            format!(
+                "Verify: placement is in {}, current dimension is {}",
+                short_dim(&pl.dimension),
+                short_dim(&state.dimension)
+            ),
+            format!(
+                "Проверка: размещение в {}, текущее измерение {}",
+                short_dim(&pl.dimension),
+                short_dim(&state.dimension)
+            ),
         ));
         return false;
     }
     let dim = state.dimension.clone();
     let Some(provider) = HostWorldProvider::new(host, &dim) else {
-        state.status_message = Some("Verify: world is not loaded yet".into());
+        state.status_message = Some(
+            pick(
+                state.ui_language,
+                "Verify: world is not loaded yet",
+                "Проверка: мир ещё не загружен",
+            )
+            .into(),
+        );
         return false;
     };
     let py = player_world_y(host);
@@ -1007,9 +1062,16 @@ pub(crate) fn easy_place_prepare(
     let found_hotbar = find_hotbar_slot_with_item(host, &block_id).is_some();
     if !found_hotbar && !pull_item_from_inventory(host, &block_id) {
         state.easy_place.target = None;
-        let message = format!(
-            "Easy Place: no {} in inventory (waiting, Easy Place stays on)",
-            block_id
+        let message = either(
+            state.ui_language,
+            format!(
+                "Easy Place: no {} in inventory (waiting, Easy Place stays on)",
+                block_id
+            ),
+            format!(
+                "Easy Place: нет {} в инвентаре (ждём, Easy Place остаётся включён)",
+                block_id
+            ),
         );
         easy_place_notice(host, state, message.clone());
         return EasyPlacePrep::Blocked(message);
@@ -1019,9 +1081,10 @@ pub(crate) fn easy_place_prepare(
     if state.easy_place.last_error.take().is_some() {
         let _ = host.show_action_bar(mod_api::Text::literal(format!("Easy Place: {}", block_id)));
     }
-    state.status_message = Some(format!(
-        "Easy Place: {} at {}, {}, {}",
-        block_id, tx, ty, tz
+    state.status_message = Some(either(
+        state.ui_language,
+        format!("Easy Place: {} at {}, {}, {}", block_id, tx, ty, tz),
+        format!("Easy Place: {} в {}, {}, {}", block_id, tx, ty, tz),
     ));
     EasyPlacePrep::Ready
 }
@@ -1070,6 +1133,7 @@ fn apply_gui_action_inner(
     action: GuiAction,
     view_size: [f32; 2],
 ) {
+    let lang = state.ui_language;
     let current_id = state.current_placement;
     match action {
         GuiAction::SwitchTab(tab) => {
@@ -1089,13 +1153,23 @@ fn apply_gui_action_inner(
         GuiAction::SelectSchema(key) => {
             if state.select_schema(&key) {
                 let _ = state.save_persistent_state();
-                state.status_message =
-                    Some(format!("Schema selected: {} (press Add placement)", key));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Schema selected: {} (press Add placement)", key),
+                    format!("Схема выбрана: {} (нажмите Добавить размещение)", key),
+                ));
             }
         }
         GuiAction::AddPlacement => {
             let Some(origin) = player_origin(host) else {
-                state.status_message = Some("Add placement: player position unavailable".into());
+                state.status_message = Some(
+                    pick(
+                        lang,
+                        "Add placement: player position unavailable",
+                        "Добавление: позиция игрока недоступна",
+                    )
+                    .into(),
+                );
                 return;
             };
             match state.add_selected_placement(origin) {
@@ -1104,16 +1178,33 @@ fn apply_gui_action_inner(
                     state.invalidate_comparison(id);
                     scroll_placement_into_view(state);
                     let _ = state.save_persistent_state();
-                    state.status_message = Some(format!(
-                        "Added placement {} at {}, {}, {}",
-                        short_uuid(&id),
-                        origin.x,
-                        origin.y,
-                        origin.z
+                    state.status_message = Some(either(
+                        lang,
+                        format!(
+                            "Added placement {} at {}, {}, {}",
+                            short_uuid(&id),
+                            origin.x,
+                            origin.y,
+                            origin.z
+                        ),
+                        format!(
+                            "Добавлено размещение {} в {}, {}, {}",
+                            short_uuid(&id),
+                            origin.x,
+                            origin.y,
+                            origin.z
+                        ),
                     ));
                 }
                 None => {
-                    state.status_message = Some("Select a schema first (Schemas tab)".into());
+                    state.status_message = Some(
+                        pick(
+                            lang,
+                            "Select a schema first (Schemas tab)",
+                            "Сначала выберите схему (вкладка Схемы)",
+                        )
+                        .into(),
+                    );
                 }
             }
         }
@@ -1121,28 +1212,56 @@ fn apply_gui_action_inner(
             let summary = load_all_schemas_with_host(host, state);
             let count = state.schemas.len();
             let dir = state.storage.schemas_dir().display().to_string();
-            state.status_message = Some(match summary.status_line() {
-                Some(detail) => format!("Reloaded {} schema(s) from {dir} ({detail})", count),
-                None => format!("Reloaded {} schema(s) from {dir}", count),
+            state.status_message = Some(if lang == Lang::Ru {
+                match summary.status_line() {
+                    Some(detail) => format!("Перечитано схем: {} из {dir} ({detail})", count),
+                    None => format!("Перечитано схем: {} из {dir}", count),
+                }
+            } else {
+                match summary.status_line() {
+                    Some(detail) => format!("Reloaded {} schema(s) from {dir} ({detail})", count),
+                    None => format!("Reloaded {} schema(s) from {dir}", count),
+                }
             });
         }
         GuiAction::ImportSchema => {
             let initial = crate::schema_files::dialog_initial_dir(&state.storage.schemas_dir());
             if crate::schema_files::start_pick_dialog(initial) {
-                state.status_message =
-                    Some("Choose a .litematic or .schem file in the file dialog...".into());
+                state.status_message = Some(
+                    pick(
+                        lang,
+                        "Choose a .litematic or .schem file in the file dialog...",
+                        "Выберите файл .litematic или .schem в диалоге...",
+                    )
+                    .into(),
+                );
             } else {
-                state.status_message = Some("Import: file dialog is already open".into());
+                state.status_message = Some(
+                    pick(
+                        lang,
+                        "Import: file dialog is already open",
+                        "Импорт: диалог выбора файла уже открыт",
+                    )
+                    .into(),
+                );
             }
         }
         GuiAction::OpenSchemasFolder => {
             let dir = state.storage.schemas_dir();
             match crate::schema_files::open_folder(&dir) {
                 Ok(()) => {
-                    state.status_message = Some(format!("Opened schemas folder: {}", dir.display()));
+                    state.status_message = Some(either(
+                        lang,
+                        format!("Opened schemas folder: {}", dir.display()),
+                        format!("Открыта папка схем: {}", dir.display()),
+                    ));
                 }
                 Err(error) => {
-                    state.status_message = Some(format!("Open schemas folder failed: {error}"));
+                    state.status_message = Some(either(
+                        lang,
+                        format!("Open schemas folder failed: {error}"),
+                        format!("Не удалось открыть папку схем: {error}"),
+                    ));
                 }
             }
         }
@@ -1150,16 +1269,24 @@ fn apply_gui_action_inner(
             state.current_placement = Some(id);
             state.state_dirty = true;
             let _ = state.save_persistent_state();
-            state.status_message = Some(format!("Selected placement {}", short_uuid(&id)));
+            state.status_message = Some(either(
+                lang,
+                format!("Selected placement {}", short_uuid(&id)),
+                format!("Выбрано размещение {}", short_uuid(&id)),
+            ));
         }
         GuiAction::DeletePlacement => {
             let Some(id) = current_id else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
                 return;
             };
             if state.remove_placement(id) {
                 let _ = state.save_persistent_state();
-                state.status_message = Some(format!("Deleted placement {}", short_uuid(&id)));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Deleted placement {}", short_uuid(&id)),
+                    format!("Удалено размещение {}", short_uuid(&id)),
+                ));
             }
         }
         GuiAction::RotateCcw => {
@@ -1170,9 +1297,13 @@ fn apply_gui_action_inner(
                     .placement_clone(id)
                     .map(|p| p.rotation.degrees())
                     .unwrap_or(0);
-                state.status_message = Some(format!("Rotated {} to {} deg CCW", short_uuid(&id), rot));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Rotated {} to {} deg CCW", short_uuid(&id), rot),
+                    format!("Повёрнуто {} на {}° против часовой", short_uuid(&id), rot),
+                ));
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::RotateCw => {
@@ -1183,9 +1314,13 @@ fn apply_gui_action_inner(
                     .placement_clone(id)
                     .map(|p| p.rotation.degrees())
                     .unwrap_or(0);
-                state.status_message = Some(format!("Rotated {} to {} deg CW", short_uuid(&id), rot));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Rotated {} to {} deg CW", short_uuid(&id), rot),
+                    format!("Повёрнуто {} на {}° по часовой", short_uuid(&id), rot),
+                ));
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::Mirror => {
@@ -1196,14 +1331,18 @@ fn apply_gui_action_inner(
                     .placement_clone(id)
                     .map(|p| p.mirror.as_str().to_string())
                     .unwrap_or_default();
-                state.status_message = Some(format!("Mirror {}: {}", short_uuid(&id), mirror));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Mirror {}: {}", short_uuid(&id), mirror),
+                    format!("Отражение {}: {}", short_uuid(&id), mirror),
+                ));
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::MoveToPlayer => {
             let Some(origin) = player_origin(host) else {
-                state.status_message = Some("Player position unavailable".into());
+                state.status_message = Some(pick(lang, "Player position unavailable", "Позиция игрока недоступна").into());
                 return;
             };
             let mut placed = origin;
@@ -1213,15 +1352,13 @@ fn apply_gui_action_inner(
             }) {
                 state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
-                state.status_message = Some(format!(
-                    "Moved {} to {}, {}, {}",
-                    short_uuid(&id),
-                    placed.x,
-                    placed.y,
-                    placed.z
+                state.status_message = Some(either(
+                    lang,
+                    format!("Moved {} to {}, {}, {}", short_uuid(&id), placed.x, placed.y, placed.z),
+                    format!("Перемещено {} в {}, {}, {}", short_uuid(&id), placed.x, placed.y, placed.z),
                 ));
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::ToggleVisible => {
@@ -1231,13 +1368,21 @@ fn apply_gui_action_inner(
                     .placement_clone(id)
                     .map(|p| p.visible)
                     .unwrap_or(false);
-                state.status_message = Some(format!(
-                    "Placement {}: {}",
-                    short_uuid(&id),
-                    if visible { "visible" } else { "hidden" }
+                state.status_message = Some(either(
+                    lang,
+                    format!(
+                        "Placement {}: {}",
+                        short_uuid(&id),
+                        if visible { "visible" } else { "hidden" }
+                    ),
+                    format!(
+                        "Размещение {}: {}",
+                        short_uuid(&id),
+                        if visible { "видимо" } else { "скрыто" }
+                    ),
                 ));
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::StyleNext => {
@@ -1249,9 +1394,13 @@ fn apply_gui_action_inner(
                     .placement_clone(id)
                     .map(|p| p.render_style.as_str().to_string())
                     .unwrap_or_default();
-                state.status_message = Some(format!("Render style: {}", style));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Render style: {}", style),
+                    format!("Стиль рендера: {}", style),
+                ));
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::CompareNext => {
@@ -1266,20 +1415,23 @@ fn apply_gui_action_inner(
                 if mode != ComparisonMode::Off {
                     if verify_placement(host, state, id) {
                         if let Some(cache) = state.comparisons.get(&id) {
-                            state.status_message =
-                                Some(format!("Verify ({}): {}", mode.as_str(), report_summary(&cache.report)));
+                            state.status_message = Some(either(
+                                lang,
+                                format!("Verify ({}): {}", mode.as_str(), report_summary(&cache.report)),
+                                format!("Проверка ({}): {}", mode.as_str(), report_summary(&cache.report)),
+                            ));
                         }
                     }
                 } else {
-                    state.status_message = Some("Compare mode: off".into());
+                    state.status_message = Some(pick(lang, "Compare mode: off", "Сравнение: выкл").into());
                 }
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::RunVerify => {
             let Some(id) = current_id else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
                 return;
             };
             if state
@@ -1292,7 +1444,11 @@ fn apply_gui_action_inner(
             let _ = state.save_persistent_state();
             if verify_placement(host, state, id) {
                 if let Some(cache) = state.comparisons.get(&id) {
-                    state.status_message = Some(format!("Verify: {}", report_summary(&cache.report)));
+                    state.status_message = Some(either(
+                        lang,
+                        format!("Verify: {}", report_summary(&cache.report)),
+                        format!("Проверка: {}", report_summary(&cache.report)),
+                    ));
                 }
             }
         }
@@ -1304,9 +1460,13 @@ fn apply_gui_action_inner(
             {
                 let _ = state.save_persistent_state();
                 let op = state.current_placement_clone().map(|p| p.opacity).unwrap_or(0);
-                state.status_message = Some(format!("Placement opacity: {}", op));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Placement opacity: {}", op),
+                    format!("Прозрачность размещения: {}", op),
+                ));
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::OpacityUp => {
@@ -1317,9 +1477,13 @@ fn apply_gui_action_inner(
             {
                 let _ = state.save_persistent_state();
                 let op = state.current_placement_clone().map(|p| p.opacity).unwrap_or(0);
-                state.status_message = Some(format!("Placement opacity: {}", op));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Placement opacity: {}", op),
+                    format!("Прозрачность размещения: {}", op),
+                ));
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::SetLayerMode(mode) => {
@@ -1329,9 +1493,9 @@ fn apply_gui_action_inner(
             }) {
                 state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
-                state.status_message = Some("Layer mode updated".into());
+                state.status_message = Some(pick(lang, "Layer mode updated", "Режим слоёв обновлён").into());
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::LayerDown | GuiAction::LayerUp => {
@@ -1340,14 +1504,18 @@ fn apply_gui_action_inner(
                 state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
                 let layer = state.current_placement_clone().map(|p| layer_anchor(&p)).unwrap_or(0);
-                state.status_message = Some(format!("Layer: {}", layer));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Layer: {}", layer),
+                    format!("Слой: {}", layer),
+                ));
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::LayerToPlayer => {
             let Some(py) = player_world_y(host) else {
-                state.status_message = Some("Player position unavailable".into());
+                state.status_message = Some(pick(lang, "Player position unavailable", "Позиция игрока недоступна").into());
                 return;
             };
             if let Some(id) = with_current_placement(state, |p| {
@@ -1358,9 +1526,13 @@ fn apply_gui_action_inner(
                 state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
                 let layer = state.current_placement_clone().map(|p| layer_anchor(&p)).unwrap_or(0);
-                state.status_message = Some(format!("Layer from player Y {}: {}", py, layer));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Layer from player Y {}: {}", py, layer),
+                    format!("Слой по Y игрока {}: {}", py, layer),
+                ));
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::RangeShrink | GuiAction::RangeExpand => {
@@ -1374,9 +1546,9 @@ fn apply_gui_action_inner(
             }) {
                 state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
-                state.status_message = Some("Layer range updated".into());
+                state.status_message = Some(pick(lang, "Layer range updated", "Диапазон слоёв обновлён").into());
             } else {
-                state.status_message = Some("No active placement".into());
+                state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
             }
         }
         GuiAction::ConfigOpacityDown | GuiAction::ConfigOpacityUp => {
@@ -1393,7 +1565,11 @@ fn apply_gui_action_inner(
                 state.update_placement(id, |p| p.opacity = new_opacity);
             }
             let _ = state.save_persistent_state();
-            state.status_message = Some(format!("Ghost opacity: {}", new_opacity));
+            state.status_message = Some(either(
+                lang,
+                format!("Ghost opacity: {}", new_opacity),
+                format!("Прозрачность призраков: {}", new_opacity),
+            ));
         }
         GuiAction::ThrottleDown | GuiAction::ThrottleUp => {
             let mut cfg = state.config.get();
@@ -1402,7 +1578,11 @@ fn apply_gui_action_inner(
             let value = cfg.easy_place_throttle;
             state.config.set(cfg);
             let _ = state.save_persistent_state();
-            state.status_message = Some(format!("Easy Place throttle: {} ticks", value));
+            state.status_message = Some(either(
+                lang,
+                format!("Easy Place throttle: {} ticks", value),
+                format!("Задержка Easy Place: {} тиков", value),
+            ));
         }
         GuiAction::ToggleOutline => {
             let mut cfg = state.config.get();
@@ -1410,7 +1590,11 @@ fn apply_gui_action_inner(
             let value = cfg.show_region_outline;
             state.config.set(cfg);
             let _ = state.save_persistent_state();
-            state.status_message = Some(format!("Region outline: {}", if value { "on" } else { "off" }));
+            state.status_message = Some(either(
+                lang,
+                format!("Region outline: {}", if value { "on" } else { "off" }),
+                format!("Контур региона: {}", if value { "вкл" } else { "выкл" }),
+            ));
         }
         GuiAction::ToggleBlockOutline => {
             let mut cfg = state.config.get();
@@ -1418,9 +1602,10 @@ fn apply_gui_action_inner(
             let value = cfg.show_block_outline;
             state.config.set(cfg);
             let _ = state.save_persistent_state();
-            state.status_message = Some(format!(
-                "Block outline: {}",
-                if value { "on" } else { "off" }
+            state.status_message = Some(either(
+                lang,
+                format!("Block outline: {}", if value { "on" } else { "off" }),
+                format!("Контур блоков: {}", if value { "вкл" } else { "выкл" }),
             ));
         }
         GuiAction::ToggleOrigin => {
@@ -1429,7 +1614,11 @@ fn apply_gui_action_inner(
             let value = cfg.show_origin_marker;
             state.config.set(cfg);
             let _ = state.save_persistent_state();
-            state.status_message = Some(format!("Origin marker: {}", if value { "on" } else { "off" }));
+            state.status_message = Some(either(
+                lang,
+                format!("Origin marker: {}", if value { "on" } else { "off" }),
+                format!("Метка начала: {}", if value { "вкл" } else { "выкл" }),
+            ));
         }
         GuiAction::ToggleMoveMode => {
             cycle_move_mode(host, state);
@@ -1444,11 +1633,18 @@ fn apply_gui_action_inner(
             if state.easy_place.active {
                 state.easy_place.stop();
                 state.easy_place.target = None;
-                state.status_message = Some("Easy Place: OFF".into());
+                state.status_message = Some(pick(lang, "Easy Place: OFF", "Easy Place: ВЫКЛ").into());
             } else {
                 state.easy_place.start();
                 state.easy_place_counter = 0;
-                state.status_message = Some("Easy Place: ON (RMB on a missing block вЂ” hotbar item picks itself)".into());
+                state.status_message = Some(
+                    pick(
+                        lang,
+                        "Easy Place: ON (RMB on a missing block — hotbar item picks itself)",
+                        "Easy Place: ВКЛ (ПКМ по отсутствующему блоку — предмет из хотбара выберется сам)",
+                    )
+                    .into(),
+                );
             }
         }
         GuiAction::SaveState => {
@@ -1457,10 +1653,33 @@ fn apply_gui_action_inner(
                     .world_label
                     .clone()
                     .unwrap_or_else(|| "global config".into());
-                state.status_message = Some(format!("Saved world state ({where_to}) and config.json"));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Saved world state ({where_to}) and config.json"),
+                    format!("Сохранено состояние мира ({where_to}) и config.json"),
+                ));
             } else {
-                state.status_message = Some("Save failed (check storage folder permissions)".into());
+                state.status_message = Some(
+                    pick(
+                        lang,
+                        "Save failed (check storage folder permissions)",
+                        "Не удалось сохранить (проверьте права на папку хранения)",
+                    )
+                    .into(),
+                );
             }
+        }
+        GuiAction::ToggleLanguage => {
+            let next = lang.toggle();
+            state.ui_language = next;
+            let mut cfg = state.config.get();
+            cfg.language = next.code().to_string();
+            state.config.set(cfg);
+            let _ = state.save_persistent_state();
+            state.status_message = Some(match next {
+                Lang::En => "Language: English".into(),
+                Lang::Ru => "Язык: Русский".into(),
+            });
         }
         GuiAction::CloseScreen => {
             state.close_screen_requested = true;
@@ -1488,8 +1707,9 @@ fn crosshair_target_origin(host: &dyn mod_api::ClientHost, pl: &Placement) -> Op
 }
 
 fn set_move_mode(host: &dyn mod_api::ClientHost, state: &mut ModState, mode: PlacementMode) {
+    let lang = state.ui_language;
     let Some(pl) = state.current_placement_clone() else {
-        state.status_message = Some("No active placement".into());
+        state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
         return;
     };
     let mut new_origin = None;
@@ -1498,7 +1718,7 @@ fn set_move_mode(host: &dyn mod_api::ClientHost, state: &mut ModState, mode: Pla
             PlacementMode::Free => match snap_origin_to_player(host, &pl) {
                 Some(origin) => new_origin = Some(origin),
                 None => {
-                    state.status_message = Some("Player position is unavailable".into());
+                    state.status_message = Some(pick(lang, "Player position is unavailable", "Позиция игрока недоступна").into());
                     return;
                 }
             },
@@ -1518,32 +1738,44 @@ fn set_move_mode(host: &dyn mod_api::ClientHost, state: &mut ModState, mode: Pla
     }
     let _ = state.save_persistent_state();
     state.status_message = Some(match mode {
-        PlacementMode::Free => "Move mode: Free placement (origin at player, shift X/Y/Z)".into(),
-        PlacementMode::Crosshair => {
-            "Move mode: Crosshair binding (edge snaps to looked-at block)".into()
-        }
+        PlacementMode::Free => pick(
+            lang,
+            "Move mode: Free placement (origin at player, shift X/Y/Z)",
+            "Режим движения: Свободное размещение (начало у игрока, сдвиг X/Y/Z)",
+        )
+        .into(),
+        PlacementMode::Crosshair => pick(
+            lang,
+            "Move mode: Crosshair binding (edge snaps to looked-at block)",
+            "Режим движения: Привязка к прицелу (край схемы цепляется за блок под прицелом)",
+        )
+        .into(),
     });
 }
 
 fn cycle_move_mode(host: &dyn mod_api::ClientHost, state: &mut ModState) {
     let Some(pl) = state.current_placement_clone() else {
-        state.status_message = Some("No active placement".into());
+        state.status_message = Some(
+            pick(state.ui_language, "No active placement", "Нет активного размещения").into(),
+        );
         return;
     };
     set_move_mode(host, state, pl.placement_mode.next());
 }
 
 fn toggle_moving(host: &dyn mod_api::ClientHost, state: &mut ModState) {
+    let lang = state.ui_language;
     let Some(pl) = state.current_placement_clone() else {
-        state.status_message = Some("No active placement".into());
+        state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into());
         return;
     };
     if pl.moving {
         state.update_placement(pl.id, |p| p.moving = false);
         let _ = state.save_persistent_state();
-        state.status_message = Some(format!(
-            "Position fixed at {}, {}, {}",
-            pl.origin.x, pl.origin.y, pl.origin.z
+        state.status_message = Some(either(
+            lang,
+            format!("Position fixed at {}, {}, {}", pl.origin.x, pl.origin.y, pl.origin.z),
+            format!("Позиция зафиксирована: {}, {}, {}", pl.origin.x, pl.origin.y, pl.origin.z),
         ));
         return;
     }
@@ -1551,7 +1783,7 @@ fn toggle_moving(host: &dyn mod_api::ClientHost, state: &mut ModState) {
         PlacementMode::Free => match snap_origin_to_player(host, &pl) {
             Some(origin) => Some(origin),
             None => {
-                state.status_message = Some("Player position is unavailable".into());
+                state.status_message = Some(pick(lang, "Player position is unavailable", "Позиция игрока недоступна").into());
                 return;
             }
         },
@@ -1568,8 +1800,18 @@ fn toggle_moving(host: &dyn mod_api::ClientHost, state: &mut ModState) {
     }
     let _ = state.save_persistent_state();
     state.status_message = Some(match pl.placement_mode {
-        PlacementMode::Free => "Moving (Free): Alt+arrows / menu shift X/Y/Z; V stops".into(),
-        PlacementMode::Crosshair => "Crosshair binding ON: look at a block; V stops".into(),
+        PlacementMode::Free => pick(
+            lang,
+            "Moving (Free): Alt+arrows / menu shift X/Y/Z; V stops",
+            "Перемещение (Свобода): Alt+стрелки / сдвиг X/Y/Z в меню; V — стоп",
+        )
+        .into(),
+        PlacementMode::Crosshair => pick(
+            lang,
+            "Crosshair binding ON: look at a block; V stops",
+            "Привязка к прицелу ВКЛ: смотрите на блок; V — стоп",
+        )
+        .into(),
     });
 }
 
@@ -1578,13 +1820,17 @@ fn shift_origin(state: &mut ModState, dx: i32, dy: i32, dz: i32) {
         state.invalidate_comparison(id);
         let _ = state.save_persistent_state();
         if let Some(origin) = state.placement_clone(id).map(|p| p.origin) {
-            state.status_message = Some(format!(
-                "Origin: {}, {}, {}",
-                origin.x, origin.y, origin.z
+            let lang = state.ui_language;
+            state.status_message = Some(either(
+                lang,
+                format!("Origin: {}, {}, {}", origin.x, origin.y, origin.z),
+                format!("Начало: {}, {}, {}", origin.x, origin.y, origin.z),
             ));
         }
     } else {
-        state.status_message = Some("No active placement".into());
+        state.status_message = Some(
+            pick(state.ui_language, "No active placement", "Нет активного размещения").into(),
+        );
     }
 }
 
@@ -1608,22 +1854,33 @@ fn update_crosshair_binding(host: &dyn mod_api::ClientHost, state: &mut ModState
         state.update_placement(id, |p| p.origin = new_origin);
         state.invalidate_comparison(id);
         let _ = state.save_persistent_state();
-        state.status_message = Some(format!(
-            "Crosshair binding: origin {}, {}, {}",
-            new_origin.x, new_origin.y, new_origin.z
+        let lang = state.ui_language;
+        state.status_message = Some(either(
+            lang,
+            format!("Crosshair binding: origin {}, {}, {}", new_origin.x, new_origin.y, new_origin.z),
+            format!("Привязка к прицелу: начало {}, {}, {}", new_origin.x, new_origin.y, new_origin.z),
         ));
     }
 }
 
 /// Р’С‹РїРѕР»РЅРёС‚СЊ РґРµР№СЃС‚РІРёРµ Р·Р°СЂРµРіРёСЃС‚СЂРёСЂРѕРІР°РЅРЅРѕР№ РєР»Р°РІРёС€Рё (id РёР· `keybinds::HOTKEYS`).
 fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, id: &str) {
+    let lang = state.ui_language;
     match id {
         "toggle_screen" => {
             if host.mod_screen() == Some(MOD_ID) {
                 host.mod_screen_close(MOD_ID);
             } else if host.current_screen().is_none() && state.in_world {
+                refresh_ui_language(host, state);
+                let lang = state.ui_language;
                 state.gui_window_offset = [0.0, 0.0];
                 state.gui_window_dragging = false;
+                state.ui_hover_action = None;
+                state.ui_hover_since = None;
+                state.status_message = Some(match lang {
+                    Lang::En => "Rustematica: hover a button for help".into(),
+                    Lang::Ru => "Rustematica: наведите на кнопку для подсказки".into(),
+                });
                 let _ = host.mod_screen_open(MOD_ID);
             }
         }
@@ -1631,7 +1888,11 @@ fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, i
             if let Some(id) = state.select_next_placement() {
                 scroll_placement_into_view(state);
                 let _ = state.save_persistent_state();
-                state.status_message = Some(format!("Selected placement {}", short_uuid(&id)));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Selected placement {}", short_uuid(&id)),
+                    format!("Выбрано размещение {}", short_uuid(&id)),
+                ));
             }
         }
         "rotate" => {
@@ -1651,9 +1912,13 @@ fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, i
                         .placement_clone(id)
                         .map(|p| p.rotation.degrees())
                         .unwrap_or(0);
-                    state.status_message = Some(format!("Rotated {} to {} deg", short_uuid(&id), rot));
+                    state.status_message = Some(either(
+                        lang,
+                        format!("Rotated {} to {} deg", short_uuid(&id), rot),
+                        format!("Повёрнуто {} на {}°", short_uuid(&id), rot),
+                    ));
                 }
-                None => state.status_message = Some("No active placement".into()),
+                None => state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into()),
             }
         }
         "mirror" => match with_current_placement(state, |p| p.toggle_mirror()) {
@@ -1664,9 +1929,13 @@ fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, i
                     .placement_clone(id)
                     .map(|p| p.mirror.as_str().to_string())
                     .unwrap_or_default();
-                state.status_message = Some(format!("Mirror {}: {}", short_uuid(&id), mirror));
+                state.status_message = Some(either(
+                    lang,
+                    format!("Mirror {}: {}", short_uuid(&id), mirror),
+                    format!("Отражение {}: {}", short_uuid(&id), mirror),
+                ));
             }
-            None => state.status_message = Some("No active placement".into()),
+            None => state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into()),
         },
         "layer_up" | "layer_down" => {
             let delta = if id == "layer_up" { 1 } else { -1 };
@@ -1678,26 +1947,38 @@ fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, i
                         .current_placement_clone()
                         .map(|p| layer_anchor(&p))
                         .unwrap_or(0);
-                    state.status_message = Some(format!("Layer: {}", layer));
+                    state.status_message = Some(either(
+                        lang,
+                        format!("Layer: {}", layer),
+                        format!("Слой: {}", layer),
+                    ));
                 }
-                None => state.status_message = Some("No active placement".into()),
+                None => state.status_message = Some(pick(lang, "No active placement", "Нет активного размещения").into()),
             }
         }
         "easy_place" => {
             if state.easy_place.active {
                 state.easy_place.stop();
                 state.easy_place.target = None;
-                state.status_message = Some("Easy Place: OFF".into());
+                state.status_message = Some(pick(lang, "Easy Place: OFF", "Easy Place: ВЫКЛ").into());
             } else {
                 state.easy_place.start();
                 state.easy_place_counter = 0;
-                state.status_message =
-                    Some("Easy Place: ON (RMB on a missing block вЂ” hotbar item picks itself)".into());
+                state.status_message = Some(
+                    pick(
+                        lang,
+                        "Easy Place: ON (RMB on a missing block — hotbar item picks itself)",
+                        "Easy Place: ВКЛ (ПКМ по отсутствующему блоку — предмет из хотбара выберется сам)",
+                    )
+                    .into(),
+                );
             }
         }
         "world_check" => {
             let Some(pid) = state.current_placement else {
-                state.status_message = Some("Verify: no active placement".into());
+                state.status_message = Some(
+                    pick(lang, "Verify: no active placement", "Проверка: нет активного размещения").into(),
+                );
                 return;
             };
             if state
@@ -1710,7 +1991,11 @@ fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, i
             let _ = state.save_persistent_state();
             if verify_placement(&*host, state, pid) {
                 if let Some(cache) = state.comparisons.get(&pid) {
-                    state.status_message = Some(format!("Verify: {}", report_summary(&cache.report)));
+                    state.status_message = Some(either(
+                        lang,
+                        format!("Verify: {}", report_summary(&cache.report)),
+                        format!("Проверка: {}", report_summary(&cache.report)),
+                    ));
                 }
             }
         }
@@ -1723,15 +2008,23 @@ fn run_hotkey_action(host: &mut dyn mod_api::ClientHost, state: &mut ModState, i
                 Some((x, y, z)) => {
                     if id == "sel_point1" {
                         state.selection_point1 = Some((x, y, z));
-                        state.status_message =
-                            Some(format!("Selection point 1: {}, {}, {}", x, y, z));
+                        state.status_message = Some(either(
+                            lang,
+                            format!("Selection point 1: {}, {}, {}", x, y, z),
+                            format!("Точка выделения 1: {}, {}, {}", x, y, z),
+                        ));
                     } else {
                         state.selection_point2 = Some((x, y, z));
-                        state.status_message =
-                            Some(format!("Selection point 2: {}, {}, {}", x, y, z));
+                        state.status_message = Some(either(
+                            lang,
+                            format!("Selection point 2: {}, {}, {}", x, y, z),
+                            format!("Точка выделения 2: {}, {}, {}", x, y, z),
+                        ));
                     }
                 }
-                None => state.status_message = Some("No target for selection point".into()),
+                None => state.status_message = Some(
+                    pick(lang, "No target for selection point", "Нет цели для точки выделения").into(),
+                ),
             }
         }
         "move_toggle" => toggle_moving(host, state),
@@ -1987,6 +2280,7 @@ impl Hooks for SchematicHooks {
         let mut state = self.state.lock().unwrap();
         load_all_schemas_with_host(host, &mut state);
         state.restore_persistent_state();
+        refresh_ui_language_from_config(&mut state);
         ensure_materials_cache(&mut state);
 
         drop(state);
@@ -2015,6 +2309,9 @@ impl Hooks for SchematicHooks {
         state.enter_world(0, &dimension);
         load_all_schemas_with_host(host, &mut state);
         let restored = state.restore_persistent_state();
+        refresh_ui_language(&*host, &mut state);
+        state.ui_hover_action = None;
+        state.ui_hover_since = None;
         state.ui_scroll = [0; TAB_COUNT];
         state.verify_tick_counter = 0;
         state.schema_refresh_tick_counter = 0;
@@ -2022,20 +2319,39 @@ impl Hooks for SchematicHooks {
         state.hotkey_was_down = vec![false; keybinds::HOTKEYS.len()];
         scroll_placement_into_view(&mut state);
         ensure_materials_cache(&mut state);
-        state.status_message = Some(match &state.world_label {
-            Some(label) => format!(
-                "World ready ({}): {} schema(s), {} placement(s) | state: {}",
-                short_dim(&dimension),
-                state.schemas.len(),
-                restored,
-                label
-            ),
-            None => format!(
-                "World ready ({}): {} schema(s), {} placement(s)",
-                short_dim(&dimension),
-                state.schemas.len(),
-                restored
-            ),
+        let lang = state.ui_language;
+        state.status_message = Some(if lang == Lang::Ru {
+            match &state.world_label {
+                Some(label) => format!(
+                    "Мир готов ({}): схем: {}, размещений: {} | состояние: {}",
+                    short_dim(&dimension),
+                    state.schemas.len(),
+                    restored,
+                    label
+                ),
+                None => format!(
+                    "Мир готов ({}): схем: {}, размещений: {}",
+                    short_dim(&dimension),
+                    state.schemas.len(),
+                    restored
+                ),
+            }
+        } else {
+            match &state.world_label {
+                Some(label) => format!(
+                    "World ready ({}): {} schema(s), {} placement(s) | state: {}",
+                    short_dim(&dimension),
+                    state.schemas.len(),
+                    restored,
+                    label
+                ),
+                None => format!(
+                    "World ready ({}): {} schema(s), {} placement(s)",
+                    short_dim(&dimension),
+                    state.schemas.len(),
+                    restored
+                ),
+            }
         });
         drop(state);
         let _ = host;
@@ -2060,6 +2376,9 @@ impl Hooks for SchematicHooks {
         let mut state = self.state.lock().unwrap();
         ensure_materials_cache(&mut state);
         state.gui_window_dragging = false;
+        // Any click hides a visible tooltip and restarts the long-hover delay.
+        state.ui_hover_action = None;
+        state.ui_hover_since = None;
         match hit_test_gui(&state, mouse, w, h) {
             Some(action) => apply_gui_action(host, &mut state, action, [w, h]),
             None => {
@@ -2191,6 +2510,8 @@ impl Hooks for SchematicHooks {
         if state.close_screen_requested {
             state.close_screen_requested = false;
             state.gui_window_dragging = false;
+            state.ui_hover_action = None;
+            state.ui_hover_since = None;
             if host.mod_screen() == Some(MOD_ID) {
                 host.mod_screen_close(MOD_ID);
             }
@@ -2210,7 +2531,12 @@ impl Hooks for SchematicHooks {
             let summary = auto_refresh_schemas_with_host(&*host, &mut state);
             if let Some(message) = summary.status_line() {
                 ensure_materials_cache(&mut state);
-                state.status_message = Some(format!("Auto-refresh: {}", message));
+                let lang = state.ui_language;
+                state.status_message = Some(either(
+                    lang,
+                    format!("Auto-refresh: {}", message),
+                    format!("Автообновление: {}", message),
+                ));
             }
         }
 
@@ -2277,10 +2603,16 @@ impl Hooks for SchematicHooks {
             match result {
                 Ok(Some(path)) => finish_schema_import(&*host, &mut state, &path),
                 Ok(None) => {
-                    state.status_message = Some("Import cancelled".into());
+                    let lang = state.ui_language;
+                    state.status_message = Some(pick(lang, "Import cancelled", "Импорт отменён").into());
                 }
                 Err(why) => {
-                    state.status_message = Some(format!("Import dialog failed: {why}"));
+                    let lang = state.ui_language;
+                    state.status_message = Some(either(
+                        lang,
+                        format!("Import dialog failed: {why}"),
+                        format!("Ошибка диалога импорта: {why}"),
+                    ));
                 }
             }
         }
@@ -2746,6 +3078,8 @@ impl Hooks for SchematicHooks {
         }
         let mouse = event.screen.mouse;
         let mut state = self.state.lock().unwrap();
+        let now = std::time::Instant::now();
+        crate::gui::update_gui_hover(&mut state, mouse, w, h, now);
         ensure_materials_cache(&mut state);
         render_gui(&mut *event.draw, &state, w, h, mouse);
     }
