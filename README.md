@@ -2,7 +2,7 @@
 
 <img src="icon.png" alt="Rustematica icon" width="128" align="right">
 
-**Version 1.4.0** · Native Rust port of Litematica for Horizon (Minecraft Java Edition 26.4.1)
+**Version 1.4.1** · Native Rust port of Litematica for Horizon (Minecraft Java Edition 26.4.1)
 
 **English** | **Русский**
 
@@ -43,13 +43,13 @@ It loads Litematica (`.litematic`) and Sponge (`.schem` v2/v3) schematics, rende
 
 ### Installation
 
-1. Install `rustematica.hmod` (in `dist/rustematica-1.4.0.hmod`) into the launcher's `horizon-native-mods` folder.
-2. Build and trust the native code with Horizon Launcher 0.2.117:
+1. Install `rustematica.hmod` (in `dist/rustematica-1.4.1.hmod`) into the launcher's `horizon-native-mods` folder.
+2. Build and trust the native code with Horizon Launcher 0.2.137:
    ```sh
-   horizon-launcher native-build --trust-native-code --version nightly-2026-12-23-fe2aeab <path-to-this-folder>
+   horizon-launcher native-build --trust-native-code --version nightly-2026-12-25-0342a42 <path-to-this-folder>
    ```
    (or run `horizon-launcher native-build --trust-native-code` for installed mods).
-3. Launch Horizon (Minecraft 26.4.1, Horizon commit `fe2aeab`).
+3. Launch Horizon (Minecraft 26.4.1, Horizon commit `0342a42`).
 4. **Where to put schematics:** press **Import...** on the Schemas tab, or copy `.litematic` / `.schem` files into `%APPDATA%\rustematica\schemas\` (`C:\Users\<your name>\AppData\Roaming\rustematica\schemas\`); they are picked up automatically within about 2 seconds, or press **Reload** on the Schemas tab / run `/rustematica reload` for an immediate refresh. Data from the previous `%APPDATA%\rustematic\` and older `%APPDATA%\horizon_schematic\` folders is migrated automatically on first launch.
 
 The mod performs no network requests. It opens the system file picker only when you press **Import...**, and the desktop file manager only when you press **Open folder**. The `.hmod` package contains no Minecraft/Mojang game-data tables: block-state defaults, blockstate files, model geometry and textures are read from the player's running game and active resource packs.
@@ -68,7 +68,7 @@ The automated suite covers 155 tests (format/NBT/litematic/sponge parsing, captu
 horizon-mod.toml, icon.png, Cargo.toml, Cargo.lock, LICENSE, README.md, assets/**, src/**
 ```
 
-The built release artifact is `dist/rustematica-1.4.0.hmod`.
+The built release artifact is `dist/rustematica-1.4.1.hmod`.
 
 ### Removal
 
@@ -117,7 +117,7 @@ See [docs/user-guide.md](docs/user-guide.md) for the full guide and [docs/archit
 
 ```text
 rustematica/
-├── horizon-mod.toml          # mod manifest (id rustematica, version 1.4.0, Horizon pins)
+├── horizon-mod.toml          # mod manifest (id rustematica, version 1.4.1, Horizon pins)
 ├── Cargo.toml / Cargo.lock   # Rust package and pinned dependencies
 ├── icon.png                  # mod icon (512×512)
 ├── README.md                 # English + Russian documentation
@@ -133,7 +133,7 @@ rustematica/
 
 ### Compatibility
 
-See [COMPATIBILITY.md](COMPATIBILITY.md). Verified with Horizon Launcher 0.2.117, Minecraft 26.4.1, Horizon commit `fe2aeab55844548807f4d4569ef6d4eae54906b1`.
+See [COMPATIBILITY.md](COMPATIBILITY.md). Verified with Horizon Launcher 0.2.137, Minecraft 26.4.1, Horizon commit `0342a42bd8279d6d5ba4b06ef6f3271b797f5667`.
 
 ### Credits and license
 
@@ -177,13 +177,13 @@ Rustematica is a native Rust port of **Litematica** by **masa** (reference sourc
 
 ### Установка
 
-1. Установите `rustematica.hmod` (в `dist/rustematica-1.4.0.hmod`) в папку `horizon-native-mods`.
-2. Соберите и доверьте native-код через Horizon Launcher 0.2.117:
+1. Установите `rustematica.hmod` (в `dist/rustematica-1.4.1.hmod`) в папку `horizon-native-mods`.
+2. Соберите и доверьте native-код через Horizon Launcher 0.2.137:
    ```sh
-   horizon-launcher native-build --trust-native-code --version nightly-2026-12-23-fe2aeab <путь-к-папке>
+   horizon-launcher native-build --trust-native-code --version nightly-2026-12-25-0342a42 <путь-к-папке>
    ```
    (или `horizon-launcher native-build --trust-native-code` для установленных модов).
-3. Запустите Horizon (Minecraft 26.4.1, коммит Horizon `fe2aeab`).
+3. Запустите Horizon (Minecraft 26.4.1, коммит Horizon `0342a42`).
 4. **Куда положить схемы:** нажмите **Import...** на вкладке Schemas или скопируйте файлы `.litematic` / `.schem` в `%APPDATA%\rustematica\schemas\` (`C:\Users\<имя>\AppData\Roaming\rustematica\schemas\`); они подхватываются автоматически примерно через 2 секунды, либо нажмите **Reload** на вкладке Schemas / выполните `/rustematica reload` для немедленного обновления. Данные из предыдущей папки `%APPDATA%\rustematic\` и старой `%APPDATA%\horizon_schematic\` переносятся автоматически при первом запуске.
 
 Мод не выполняет сетевых запросов. Системный файловый диалог открывается только при нажатии **Import...**, а файловый менеджер — только при нажатии **Open folder**. Пакет `.hmod` не содержит таблиц игровых данных Minecraft/Mojang: значения block state по умолчанию, blockstate-файлы, геометрия моделей и текстуры читаются из запущенной игры и активных наборов ресурсов игрока.
@@ -196,7 +196,7 @@ Rustematica is a native Rust port of **Litematica** by **masa** (reference sourc
 cargo test
 ```
 
-Автоматический набор — 155 тестов (форматы/NBT/litematic/sponge, сохранение схем, размещения/слои, проверка мира, материалы и вёрстка списка с иконками, модели, геометрия секций, импорт/копирование/коллизии схем, вёрстка GUI и кнопки, сохранение состояния и миграция, команды, интеграционный тест). Состав релизного пакета `.hmod`: `dist/rustematica-1.4.0.hmod` (`horizon-mod.toml`, `icon.png`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `assets/**`, `src/**`).
+Автоматический набор — 155 тестов (форматы/NBT/litematic/sponge, сохранение схем, размещения/слои, проверка мира, материалы и вёрстка списка с иконками, модели, геометрия секций, импорт/копирование/коллизии схем, вёрстка GUI и кнопки, сохранение состояния и миграция, команды, интеграционный тест). Состав релизного пакета `.hmod`: `dist/rustematica-1.4.1.hmod` (`horizon-mod.toml`, `icon.png`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `assets/**`, `src/**`).
 
 ### Удаление
 
@@ -230,7 +230,7 @@ cargo test
 
 ### Совместимость
 
-См. [COMPATIBILITY.md](COMPATIBILITY.md). Проверено на Horizon Launcher 0.2.117, Minecraft 26.4.1, коммит Horizon `fe2aeab55844548807f4d4569ef6d4eae54906b1`.
+См. [COMPATIBILITY.md](COMPATIBILITY.md). Проверено на Horizon Launcher 0.2.137, Minecraft 26.4.1, коммит Horizon `0342a42bd8279d6d5ba4b06ef6f3271b797f5667`.
 
 ### Авторы и лицензия
 

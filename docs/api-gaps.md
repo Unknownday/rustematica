@@ -1,6 +1,6 @@
 # Horizon API gaps and design decisions
 
-This project is a native Rust port of Litematica (by masa) and targets Horizon content API `0.2` (game 26.4.1, commit `fe2aeab55844548807f4d4569ef6d4eae54906b1`). It is licensed under `LGPL-3.0-only`, the same license as Litematica. The notes below record SDK constraints that influenced the implementation; they are intentional design decisions, not missing features.
+This project is a native Rust port of Litematica (by masa) and targets Horizon content API `0.2` (game 26.4.1, commit `0342a42bd8279d6d5ba4b06ef6f3271b797f5667`). It is licensed under `LGPL-3.0-only`, the same license as Litematica. The notes below record SDK constraints that influenced the implementation; they are intentional design decisions, not missing features.
 
 ## Rendering
 
