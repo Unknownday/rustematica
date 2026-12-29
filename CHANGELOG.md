@@ -2,6 +2,15 @@
 
 All notable changes to Rustematica are documented here.
 
+## [1.4.2] - 2026-12-29
+
+### Changed
+- **Updated for Horizon Nightly `nightly-2026-12-29-fbf1ec3`**: pinned Horizon commit `fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6` (Minecraft Java Edition `26.4.1`, mixins `4b21053b491513f3991272cca1898e39889de06c`).
+- Updated manifests, documentation and project metadata to version `1.4.2` and the new SDK pin; native build verified with **Horizon Launcher 0.2.160** on Nightly `2026-12-29` (`fbf1ec3`). Release package: `dist/rustematica-1.4.2.hmod`.
+
+### Tests
+- 155 unit tests passing (2 ignored) against the `fbf1ec3` SDK.
+
 ## [1.4.1] - 2026-12-26
 
 ### Changed
