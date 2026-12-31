@@ -85,6 +85,7 @@
   "rustematica.key.sel_point1": "Selection Point 1",
   "rustematica.key.sel_point2": "Selection Point 2",
   "rustematica.key.clear_sel": "Clear Selection",
+  "rustematica.key.toggle_inside_visible": "Show / Hide Schematic At Player",
   "rustematica.key.move_toggle": "Start / Stop Moving Placement",
   "rustematica.key.move_x_neg": "Move Placement -X",
   "rustematica.key.move_x_pos": "Move Placement +X",

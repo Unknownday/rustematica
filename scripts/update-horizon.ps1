@@ -19,7 +19,7 @@
     cargo-horizon-mod (cargo horizon-mod) on PATH.
 
 .PARAMETER Tag
-    A specific Nightly tag, for example nightly-2026-12-25-0342a42. Defaults to the
+    A specific Nightly tag, for example nightly-2026-12-28-a397cae. Defaults to the
     newest Nightly listed by the installed Horizon Launcher.
 
 .PARAMETER Bump
@@ -65,7 +65,7 @@
     .\scripts\update-horizon.ps1
 
 .EXAMPLE
-    .\scripts\update-horizon.ps1 -Tag nightly-2026-12-25-0342a42 -Bump minor
+    .\scripts\update-horizon.ps1 -Tag nightly-2026-12-28-a397cae -Bump minor
 
 .EXAMPLE
     .\scripts\update-horizon.ps1 -Force -DryRun
@@ -311,6 +311,27 @@ function Show-LogTail {
             }
         }
     }
+}
+
+function Get-LauncherDataRoot {
+    $fallback = $null
+    if ($env:APPDATA) {
+        $fallback = Join-Path $env:APPDATA 'horizon-launcher'
+        $locationFile = Join-Path $env:APPDATA 'horizon-launcher-location\location.json'
+        if (Test-Path -LiteralPath $locationFile -PathType Leaf) {
+            try {
+                $location = (Read-TextFile $locationFile) | ConvertFrom-Json
+                if ($location.PSObject.Properties['roots'] -and $location.roots.PSObject.Properties['launcher']) {
+                    $relocated = [string]$location.roots.launcher
+                    if ($relocated -and (Test-Path -LiteralPath (Join-Path $relocated 'dist') -PathType Container)) {
+                        return $relocated
+                    }
+                }
+            } catch {
+            }
+        }
+    }
+    return $fallback
 }
 
 function Resolve-Launcher {
@@ -587,10 +608,11 @@ function Invoke-ToolchainCargo {
 
 function Get-LauncherPrebuiltSdk {
     param([string]$FullCommit, [object]$Toolchain)
-    if (-not $env:APPDATA -or -not $Toolchain) {
+    $dataRoot = Get-LauncherDataRoot
+    if (-not $dataRoot -or -not $Toolchain) {
         return $null
     }
-    $candidate = Join-Path $env:APPDATA ("horizon-launcher\native\prebuilt\$FullCommit-" + $Toolchain.Host)
+    $candidate = Join-Path $dataRoot ("native\prebuilt\$FullCommit-" + $Toolchain.Host)
     foreach ($sub in @('runtime', 'api', 'engine')) {
         if (-not (Test-Path -LiteralPath (Join-Path $candidate $sub) -PathType Container)) {
             return $null
@@ -998,7 +1020,11 @@ try {
         throw 'No Horizon Nightly release found in launcher versions list.'
     }
 
-    $distRoot = Join-Path $env:APPDATA 'horizon-launcher\dist'
+    $dataRoot = Get-LauncherDataRoot
+    if (-not $dataRoot) {
+        throw 'Horizon Launcher data folder could not be resolved.'
+    }
+    $distRoot = Join-Path $dataRoot 'dist'
     if (-not (Test-Path -LiteralPath $distRoot)) {
         throw "Horizon Launcher cache not found: $distRoot"
     }
@@ -1327,8 +1353,10 @@ try {
         if ($oldMonthDay -and $oldMonthDay -ne $newMonthDay) {
             $text = $text.Replace($oldMonthDay, $newMonthDay)
         }
-        $text = Regex-Replace $text '(?<![0-9.])0\.2\.\d+(?![0-9.])' $launcherVersion
-        $text = Regex-Replace $text ('(?<![0-9.])' + [regex]::Escape($oldModVersion) + '(?![0-9.])') $newModVersion
+        if ($oldLauncherVersion -and $oldLauncherVersion -ne $launcherVersion) {
+            $text = Regex-Replace $text ('(?<![0-9.])' + [regex]::Escape($oldLauncherVersion) + '(?![0-9.])') $launcherVersion
+        }
+        $text = Regex-Replace $text ('(?<![0-9.])' + [regex]::Escape($oldModVersion) + '(?![0-9]|\.[0-9])') $newModVersion
         $text = Update-GameText $text $oldGame $newGame
         if ($text -ne $original) {
             Write-ProjectFile $rel $text
@@ -1341,7 +1369,7 @@ try {
     if (Test-Path -LiteralPath $workflowPath) {
         $text = Read-TextFile $workflowPath
         $original = $text
-        $text = Regex-Replace $text ('(?<![0-9.])' + [regex]::Escape($oldModVersion) + '(?![0-9.])') $newModVersion
+        $text = Regex-Replace $text ('(?<![0-9.])' + [regex]::Escape($oldModVersion) + '(?![0-9]|\.[0-9])') $newModVersion
         $text = Update-GameText $text $oldGame $newGame
         if ($text -ne $original) {
             Write-ProjectFile $workflowRel $text

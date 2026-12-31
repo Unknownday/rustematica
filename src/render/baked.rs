@@ -8,7 +8,8 @@ pub fn ghost_alpha(status: Option<CellStatus>, opacity: u8) -> u8 {
         return 0;
     }
     match status {
-        Some(CellStatus::Match) => opacity.max(235),
+        // Correctly placed blocks are hidden: the real world block is shown.
+        Some(CellStatus::Match) => 0,
         Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState) => opacity.max(240),
         Some(CellStatus::Unknown) => {
             ((opacity as u16 * 45 / 100) as u8).max(20).min(opacity)
@@ -17,15 +18,24 @@ pub fn ghost_alpha(status: Option<CellStatus>, opacity: u8) -> u8 {
     }
 }
 
-/// Status colour as 0x00RRGGBB.
+/// Red highlight for wrong blocks/states; neutral white otherwise so
+/// unplaced ghosts keep their natural textures.
+pub const WRONG_RGB: u32 = 0x00FF_2424;
+
+/// True when a cell is a wrong block or a wrong block state.
+pub fn is_wrong_status(status: Option<CellStatus>) -> bool {
+    matches!(
+        status,
+        Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+    )
+}
+
+/// Tint colour as 0x00RRGGBB: red for wrong placements, white otherwise.
 pub fn status_rgb(status: Option<CellStatus>) -> u32 {
-    match status {
-        None => 0x00FF_FFFF,
-        Some(CellStatus::Match) => 0x009C_FF9C,
-        Some(CellStatus::Missing) => 0x00FF_8F8F,
-        Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState) => 0x00FF_2424,
-        Some(CellStatus::Extra) => 0x00D0_D0D0,
-        Some(CellStatus::Unknown) => 0x00B0_B0B0,
+    if is_wrong_status(status) {
+        WRONG_RGB
+    } else {
+        0x00FF_FFFF
     }
 }
 
@@ -64,21 +74,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ghost_alpha_separates_missing_and_match() {
+    fn ghost_alpha_hides_match_and_keeps_missing_normal() {
         assert_eq!(ghost_alpha(None, 170), 170);
         assert_eq!(ghost_alpha(Some(CellStatus::Missing), 170), 170);
-        let matched = ghost_alpha(Some(CellStatus::Match), 170);
-        assert!(matched > ghost_alpha(Some(CellStatus::Missing), 170));
-        assert!(matched >= 235);
+        assert_eq!(ghost_alpha(Some(CellStatus::Match), 170), 0);
         assert_eq!(ghost_alpha(Some(CellStatus::WrongBlock), 170), 240);
         assert_eq!(ghost_alpha(Some(CellStatus::Missing), 0), 0);
     }
 
     #[test]
-    fn status_colours_and_tints() {
+    fn only_wrong_status_is_red() {
         assert_eq!(status_rgb(None), 0x00FF_FFFF);
-        assert_eq!(status_rgb(Some(CellStatus::Match)), 0x009C_FF9C);
+        assert_eq!(status_rgb(Some(CellStatus::Missing)), 0x00FF_FFFF);
+        assert_eq!(status_rgb(Some(CellStatus::Match)), 0x00FF_FFFF);
         assert_eq!(status_rgb(Some(CellStatus::WrongBlock)), 0x00FF_2424);
+        assert_eq!(status_rgb(Some(CellStatus::WrongState)), 0x00FF_2424);
         assert_eq!(tint_index_color("minecraft:stone", -1), 0xFFFF_FFFF);
         assert_eq!(tint_index_color("minecraft:water", 0), 0xFF3F_76E4);
         assert_eq!(tint_index_color("minecraft:oak_leaves", 0), 0xFF6F_B53C);

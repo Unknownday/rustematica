@@ -100,6 +100,21 @@ pub trait WorldDataProvider {
     }
 }
 
+fn cached_by_state<V: Copy>(
+    cache: &RefCell<HashMap<String, V>>,
+    expected: &PaletteEntry,
+    resolve: impl FnOnce(&str) -> V,
+) -> V {
+    let key = expected.state_string();
+    let mut cache = cache.borrow_mut();
+    if let Some(&cached) = cache.get(&key) {
+        return cached;
+    }
+    let resolved = resolve(&key);
+    cache.insert(key, resolved);
+    resolved
+}
+
 /// Провайдер мира через `ClientHost` (клиентский уровень).
 pub struct HostWorldProvider<'a> {
     host: &'a dyn ClientHost,
@@ -107,8 +122,8 @@ pub struct HostWorldProvider<'a> {
     dimension: String,
     min_y: i32,
     height: i32,
-    /// Резолвнутые handle ожидаемых состояний (ключ — адрес записи палитры).
-    expected_states: RefCell<HashMap<usize, Option<BlockState>>>,
+    /// Резолвнутые handle ожидаемых состояний (ключ — строка состояния, а не адрес записи палитры: для повёрнутых размещений `transform_entry` создаёт временную копию на каждом блоке).
+    expected_states: RefCell<HashMap<String, Option<BlockState>>>,
     /// Handle'ы воздушных состояний (air / cave_air / void_air).
     air_states: Vec<BlockState>,
     /// Кэш загруженности чанков (host-вызов на чанк, а не на блок).
@@ -182,18 +197,9 @@ impl WorldDataProvider for HostWorldProvider<'_> {
         if self.air_states.iter().any(|&state| state == real) {
             return CellStatus::Missing;
         }
-        let key = expected as *const PaletteEntry as usize;
-        let expected_state = {
-            let mut cache = self.expected_states.borrow_mut();
-            if let Some(&cached) = cache.get(&key) {
-                cached
-            } else {
-                let text = expected.state_string();
-                let resolved = self.host.block_state_id(&text);
-                cache.insert(key, resolved);
-                resolved
-            }
-        };
+        let expected_state = cached_by_state(&self.expected_states, expected, |text| {
+            self.host.block_state_id(text)
+        });
         match expected_state {
             Some(expected_state) if expected_state == real => CellStatus::Match,
             Some(expected_state) if expected_state.block() == real.block() => {
@@ -302,7 +308,7 @@ pub fn scan_cells(
             });
             continue;
         }
-        let status = world.compare_expected(wx, wy, wz, block.entry);
+        let status = world.compare_expected(wx, wy, wz, &block.entry);
         cells.push(ScannedCell {
             world: block.world,
             schematic: block.schematic,
@@ -366,36 +372,31 @@ pub fn status_at(cells: &[ScannedCell], x: i32, y: i32, z: i32) -> Option<CellSt
         .map(|index| cells[index].status)
 }
 
-/// Cheap fingerprint of a sorted scan's positions and statuses. Re-verification
-/// with unchanged results keeps the same fingerprint, so cached render meshes
-/// do not rebuild after every periodic auto-verify.
-pub fn cells_fingerprint(cells: &[ScannedCell]) -> u64 {
+/// Fingerprint contribution of one cell. XOR folding keeps the whole-scan
+/// fingerprint order independent, so a single changed cell can update it in
+/// constant time.
+pub fn cell_fingerprint(cell: &ScannedCell) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for cell in cells {
-        for byte in cell.world.x.to_le_bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100_0000_01b3);
-        }
-        for byte in cell.world.y.to_le_bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100_0000_01b3);
-        }
-        for byte in cell.world.z.to_le_bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100_0000_01b3);
-        }
-        let status = match cell.status {
-            CellStatus::Match => 1,
-            CellStatus::Missing => 2,
-            CellStatus::WrongBlock => 3,
-            CellStatus::WrongState => 4,
-            CellStatus::Extra => 5,
-            CellStatus::Unknown => 6,
-        };
-        hash ^= status;
+    for value in [cell.world.x as u32 as u64, cell.world.y as u32 as u64, cell.world.z as u32 as u64] {
+        hash ^= value;
         hash = hash.wrapping_mul(0x100_0000_01b3);
     }
-    hash
+    let status = match cell.status {
+        CellStatus::Match => 1,
+        CellStatus::Missing => 2,
+        CellStatus::WrongBlock => 3,
+        CellStatus::WrongState => 4,
+        CellStatus::Extra => 5,
+        CellStatus::Unknown => 6,
+    };
+    hash ^= status;
+    hash.wrapping_mul(0x100_0000_01b3)
+}
+
+/// Cheap fingerprint of a scan's positions and statuses. Re-verification with
+/// unchanged results keeps the same fingerprint.
+pub fn cells_fingerprint(cells: &[ScannedCell]) -> u64 {
+    cells.iter().fold(0u64, |acc, cell| acc ^ cell_fingerprint(cell))
 }
 
 /// План обхода области поиска лишних блоков (линейный индекс по сетке).
@@ -513,7 +514,7 @@ impl ScanProgress {
                             );
                             continue;
                         }
-                        let status = world.compare_expected(wx, wy, wz, block.entry);
+                        let status = world.compare_expected(wx, wy, wz, &block.entry);
                         push_scanned_cell(
                             &mut self.cells,
                             &mut self.chunks,
@@ -761,6 +762,27 @@ mod tests {
     }
 
     #[test]
+    fn rotated_expected_states_are_cached_by_state_not_by_temporary_pointer() {
+        let cache: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
+        let first = PaletteEntry::parse_state_string(
+            "minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]",
+        )
+        .unwrap();
+        let second = PaletteEntry::parse_state_string("minecraft:cherry_planks").unwrap();
+        // `transform_entry` hands out a fresh owned entry for every block of a
+        // rotated placement; two such temporaries can live at the same stack
+        // address, so the cache key must come from the state itself.
+        let first_value = cached_by_state(&cache, &first, |s| {
+            if s.starts_with("minecraft:oak_stairs") { 1 } else { 0 }
+        });
+        let second_value = cached_by_state(&cache, &second, |s| {
+            if s.starts_with("minecraft:cherry_planks") { 2 } else { 0 }
+        });
+        assert_eq!((first_value, second_value), (1, 2));
+        assert_eq!(cache.borrow().len(), 2);
+    }
+
+    #[test]
     fn counts_match_missing_wrong_block_wrong_state_and_extras() {
         let p = placement();
         let mut world = FakeWorld::new();
@@ -909,4 +931,14 @@ mod tests {
         assert_eq!(total, 9);
         assert!(chunks.iter().all(|c| c.wrong_blocks == 0 && c.missing == 0));
     }
+    #[test]
+    fn fingerprint_is_order_independent_and_cell_local() {
+        let a = ScannedCell { world: LocalBlockPos::new(1, 2, 3), schematic: LocalBlockPos::new(0, 0, 0), status: CellStatus::Missing };
+        let b = ScannedCell { world: LocalBlockPos::new(4, 5, 6), schematic: LocalBlockPos::new(0, 0, 0), status: CellStatus::Match };
+        let ab = cells_fingerprint(&[a.clone(), b.clone()]);
+        assert_eq!(ab, cells_fingerprint(&[b.clone(), a.clone()]));
+        let updated = ab ^ cell_fingerprint(&a) ^ cell_fingerprint(&ScannedCell { status: CellStatus::Match, ..a });
+        assert_eq!(updated, cells_fingerprint(&[ScannedCell { status: CellStatus::Match, ..ScannedCell { world: LocalBlockPos::new(1, 2, 3), schematic: LocalBlockPos::new(0, 0, 0), status: CellStatus::Missing } }, b]));
+    }
+
 }

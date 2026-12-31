@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use crate::placement::placement::Placement;
 use crate::schematic::litematic::Schematic;
-use crate::schematic::palette::PaletteEntry;
 use crate::schematic::transform::{LocalBlockPos, Mirror, Rotation};
 
 /// Идентификатор содержимого схемы, для которого построен индекс.
@@ -27,6 +26,8 @@ pub struct RenderIndexKey {
     block_count: usize,
     revision: u64,
     content_tag: u64,
+    rotation: Rotation,
+    mirror: Mirror,
 }
 
 fn hash_int(hash: &mut u64, value: i64) {
@@ -66,6 +67,8 @@ impl RenderIndexKey {
             block_count: schematic.total_block_count(),
             revision: schematic.revision,
             content_tag: schematic_content_tag(schematic),
+            rotation: placement.rotation,
+            mirror: placement.mirror,
         }
     }
 }
@@ -149,25 +152,17 @@ impl PlacementRenderIndex {
     pub fn build(placement: &Placement) -> Self {
         let mut states: Vec<Arc<str>> = Vec::new();
         let mut state_ids: HashMap<String, u32> = HashMap::new();
-        let mut entry_states: HashMap<usize, u32> = HashMap::new();
         let mut sections: HashMap<(i32, i32, i32), Vec<SectionBlock>> = HashMap::new();
         let mut block_count = 0usize;
 
         for block in placement.iter_blocks_unfiltered() {
-            let entry_key = block.entry as *const PaletteEntry as usize;
-            let state_id = if let Some(&id) = entry_states.get(&entry_key) {
+            let text = block.entry.state_string();
+            let state_id = if let Some(&id) = state_ids.get(&text) {
                 id
             } else {
-                let text = block.entry.state_string();
-                let id = if let Some(&id) = state_ids.get(&text) {
-                    id
-                } else {
-                    let id = states.len() as u32;
-                    states.push(Arc::from(text.as_str()));
-                    state_ids.insert(text, id);
-                    id
-                };
-                entry_states.insert(entry_key, id);
+                let id = states.len() as u32;
+                states.push(Arc::from(text.as_str()));
+                state_ids.insert(text, id);
                 id
             };
             let s = block.schematic;

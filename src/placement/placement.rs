@@ -2,12 +2,14 @@
 //!
 //! Одно размещение содержит ссылку на схему + настройки отображения.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::placement::selection::SelectionArea;
 use crate::schematic::litematic::Schematic;
 use crate::schematic::palette::PaletteEntry;
+use crate::schematic::state_transform::transform_entry;
 use crate::schematic::transform::{LocalBlockPos, Mirror, Rotation, SchematicTransform};
 
 /// Режим фильтрации слоёв.
@@ -154,7 +156,7 @@ impl ComparisonMode {
 }
 
 /// Один не воздушный блок размещения с мировыми и схемными координатами.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct PlacementBlock<'a> {
     /// Координаты в мире.
     pub world: LocalBlockPos,
@@ -162,8 +164,8 @@ pub struct PlacementBlock<'a> {
     pub schematic: LocalBlockPos,
     /// Слой схемы (0 — нижний).
     pub layer: i32,
-    /// Запись палитры.
-    pub entry: &'a PaletteEntry,
+    /// Запись палитры, повёрнутая и отражённая вместе с размещением.
+    pub entry: Cow<'a, PaletteEntry>,
 }
 
 /// Размещение одной схемы.
@@ -197,6 +199,8 @@ pub struct Placement {
     pub placement_mode: PlacementMode,
     /// Идёт ли сейчас позиционирование (не сохраняется в state.json).
     pub moving: bool,
+    /// Заблокировано ли перемещение этого размещения (сохраняется в state.json).
+    pub locked: bool,
 }
 
 impl Placement {
@@ -217,6 +221,7 @@ impl Placement {
             visible: true,
             placement_mode: PlacementMode::default(),
             moving: false,
+            locked: false,
         }
     }
 
@@ -335,6 +340,37 @@ impl Placement {
             self.origin.y.saturating_add(max_y),
             self.origin.z.saturating_add(max_z),
         ))
+    }
+
+    /// State string of the placement's block at a world position (rotated and
+    /// mirrored with the placement), when the cell is inside the schematic,
+    /// passes the active layer filter and is not air.
+    pub fn state_string_at(
+        &self,
+        wx: i32,
+        wy: i32,
+        wz: i32,
+        player_y: Option<i32>,
+    ) -> Option<String> {
+        let (sx, sy, sz) = self.world_to_schematic(wx, wy, wz)?;
+        let region = self.schematic.region_at(sx, sy, sz)?;
+        let layer = self.layer_of_schematic_y(sy);
+        if !self.layer_matches(layer, player_y) {
+            return None;
+        }
+        let palette_id = region.palette_id_at(sx, sy, sz)?;
+        let entry = region.palette.get(palette_id)?;
+        if entry.is_air() {
+            return None;
+        }
+        Some(
+            crate::schematic::state_transform::transform_entry(
+                entry,
+                self.rotation,
+                self.mirror,
+            )
+            .state_string(),
+        )
     }
 
     /// Проверить, что мировая позиция внутри размещённой схемы.
@@ -587,6 +623,7 @@ impl<'a> PlacementBlockIter<'a> {
             let wy = self.origin.y.saturating_add(ty);
             let wz = self.origin.z.saturating_add(tz);
             let layer = sy - self.min_schematic_y;
+            let entry = transform_entry(entry, self.transform.rotation, self.transform.mirror);
             return BlockIterStep::Block(PlacementBlock {
                 world: LocalBlockPos::new(wx, wy, wz),
                 schematic: LocalBlockPos::new(sx, sy, sz),
@@ -741,6 +778,39 @@ mod tests {
         assert_eq!(PlacementMode::parse("free"), Some(PlacementMode::Free));
         assert_eq!(PlacementMode::Free.next(), PlacementMode::Crosshair);
         assert_eq!(PlacementMode::Crosshair.next(), PlacementMode::Free);
+    }
+
+    #[test]
+    fn iter_blocks_rotates_and_mirrors_oriented_states() {
+        let mut palette = Palette::new();
+        palette.add(PaletteEntry::new("minecraft:air".into(), vec![]));
+        palette.add(PaletteEntry::parse_state_string(
+            "minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]",
+        ).unwrap());
+        let region = RegionInfo::from_ids(
+            "Main".into(),
+            LocalBlockPos::new(0, 0, 0),
+            LocalBlockPos::new(1, 1, 1),
+            palette,
+            &[1],
+        )
+        .unwrap();
+        let schematic = Arc::new(Schematic::from_regions("Stairs", vec![region]));
+        let mut p = Placement::new(schematic, LocalBlockPos::new(0, 64, 0));
+        p.rotation = Rotation::R90;
+        let blocks: Vec<_> = p.iter_blocks(None).collect();
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0]
+            .entry
+            .state_string()
+            .contains("facing=east"));
+        p.rotation = Rotation::R0;
+        p.mirror = Mirror::X;
+        let blocks: Vec<_> = p.iter_blocks(None).collect();
+        assert!(blocks[0]
+            .entry
+            .state_string()
+            .contains("facing=north"));
     }
 
     #[test]

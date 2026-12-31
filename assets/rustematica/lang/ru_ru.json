@@ -85,6 +85,7 @@
   "rustematica.key.sel_point1": "Точка выделения 1",
   "rustematica.key.sel_point2": "Точка выделения 2",
   "rustematica.key.clear_sel": "Очистить выделение",
+  "rustematica.key.toggle_inside_visible": "Показать / скрыть схему под игроком",
   "rustematica.key.move_toggle": "Начать / завершить перемещение схемы",
   "rustematica.key.move_x_neg": "Сдвинуть схему -X",
   "rustematica.key.move_x_pos": "Сдвинуть схему +X",

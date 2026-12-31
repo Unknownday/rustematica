@@ -6,7 +6,7 @@ on:
       source_commit:
         description: "Source commit to build (empty = the commit that triggered the run)"
         required: false
-        default: "61276a352e4573a21cf3bcb4f68062c422e6929c"
+        default: ""
   push:
     branches:
       - main
@@ -18,7 +18,7 @@ on:
       - "src/**"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   native-build:
@@ -84,3 +84,32 @@ jobs:
           name: rustematica-native-build-${{ github.run_id }}
           path: target/horizon-mod/rustematica.hmod
           if-no-files-found: error
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('horizon-mod.toml', 'rb'))['version'])")
+          tag="v${version}"
+          commit=$(git rev-parse HEAD)
+          mkdir -p release
+          cp target/horizon-mod/rustematica.hmod "release/rustematica-${version}.hmod"
+          notes=$(mktemp)
+          python3 - "$version" > "$notes" <<'PY'
+          import re, sys
+          version = sys.argv[1]
+          text = open('CHANGELOG.md', encoding='utf-8').read()
+          match = re.search(rf'^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)', text, re.M | re.S)
+          print((match.group(1).strip() if match else f'Rustematica {version}') + '\n')
+          PY
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --target "$commit" --title "Rustematica $version" --notes-file "$notes"
+          else
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "::error::$tag is already published; bump the version in horizon-mod.toml first." >&2
+              exit 1
+            fi
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$commit" --title "Rustematica $version" --notes-file "$notes"
+          fi
+          gh release upload "$tag" "release/rustematica-${version}.hmod" --clobber --repo "$GITHUB_REPOSITORY"

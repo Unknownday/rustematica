@@ -15,6 +15,8 @@ pub struct Config {
     pub show_block_outline: bool,
     /// Показывать маркер начала координат.
     pub show_origin_marker: bool,
+    /// Подсвечивать красным неправильные блоки/состояния (можно скрыть).
+    pub show_wrong_blocks: bool,
     /// Throttle Easy Place в тиках.
     pub easy_place_throttle: i32,
     /// Включать entities при экспорте.
@@ -45,6 +47,7 @@ impl Default for Config {
             show_region_outline: true,
             show_block_outline: true,
             show_origin_marker: true,
+            show_wrong_blocks: true,
             easy_place_throttle: 2,
             export_entities: true,
             export_block_entities: true,

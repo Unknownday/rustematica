@@ -58,6 +58,10 @@ pub const CLIENT_USAGES: &[&str] = &[
     "rustematica mode <mode:word>",
     "rustematica bind",
     "rustematica bind <state:word>",
+    "rustematica lock",
+    "rustematica lock <state:word>",
+    "rustematica inside",
+    "rustematica inside <state:word>",
     "rustematica shift <axis:word> <delta:integer>",
     "rustematica offset <axis:word> <delta:integer>",
     "rustematica visible",
@@ -180,7 +184,7 @@ fn help_lines() -> Vec<&'static str> {
         "rustematica add [schema] [x y z] | addat x y z | select <n|id> | next | remove [n] | clear",
         "rustematica pos|move [here|x y z] | rotate [cw|ccw|0|90|180|270] | mirror [none|x|z|xz]",
         "rustematica layer [all|single n|range a b|above n|below n|player|up|down] | opacity <0-255>",
-        "rustematica mode [free|crosshair] | bind [on|off] | shift <x|y|z> <delta>",
+        "rustematica mode [free|crosshair] | bind [on|off] | lock [on|off] | inside [on|off] | shift <x|y|z> <delta>",
         "rustematica style [all|missing|wrong|outline|origin] | compare [off|on|highlight] | verify",
         "rustematica visible [on|off] | easyplace [on|off] | settings | set <key> <value>",
         "rustematica materials [limit] | select-schema <name> | sel1 [x y z] | sel2 [x y z] | clear-sel",
@@ -384,12 +388,13 @@ fn reply_settings(host: &mut dyn ClientHost, state: &mut ModState) {
         host,
         state,
         format!(
-            "Settings: ghost_opacity={} easy_place_throttle={} show_region_outline={} show_block_outline={} show_origin_marker={} enabled={}",
+            "Settings: ghost_opacity={} easy_place_throttle={} show_region_outline={} show_block_outline={} show_origin_marker={} show_wrong_blocks={} enabled={}",
             c.ghost_opacity,
             c.easy_place_throttle,
             c.show_region_outline,
             c.show_block_outline,
             c.show_origin_marker,
+            c.show_wrong_blocks,
             c.enabled
         ),
     );
@@ -608,6 +613,14 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
                     }
                 }
             };
+            if state
+                .current_placement_clone()
+                .map(|p| p.locked)
+                .unwrap_or(false)
+            {
+                say(host, state, "Placement is locked: unlock it first (/rustematica lock off)");
+                return true;
+            }
             if let Some(id) = crate::with_current_placement(state, |p| p.origin = pos) {
                 state.invalidate_comparison(id);
                 let _ = state.save_persistent_state();
@@ -938,6 +951,92 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
                 .unwrap_or_else(|| format!("Moving={} origin=({},{},{})", pl.moving, pl.origin.x, pl.origin.y, pl.origin.z));
             say(host, state, msg);
         }
+        "lock" | "locked" => {
+            let Some(pl) = state.current_placement_clone() else {
+                say(host, state, "No active placement");
+                return true;
+            };
+            let desired = match rest.first().map(|s| s.to_ascii_lowercase()) {
+                None => None,
+                Some(word) => match parse_bool(&word) {
+                    Some(v) => Some(v),
+                    None => {
+                        say(host, state, "Usage: /rustematica lock [on|off]");
+                        return true;
+                    }
+                },
+            };
+            let next = desired.unwrap_or(!pl.locked);
+            state.update_placement(pl.id, |p| {
+                p.locked = next;
+                if next {
+                    p.moving = false;
+                }
+            });
+            let _ = state.save_persistent_state();
+            say(
+                host,
+                state,
+                if next {
+                    format!("Placement {} locked: moving disabled", crate::short_uuid(&pl.id))
+                } else {
+                    format!("Placement {} unlocked: moving enabled", crate::short_uuid(&pl.id))
+                },
+            );
+        }
+        "inside" => {
+            let Some(pos) = crate::player_origin(host) else {
+                say(host, state, "Player position is unavailable");
+                return true;
+            };
+            let dim = state.dimension.clone();
+            let ids: Vec<Uuid> = state
+                .placements
+                .iter()
+                .filter_map(|guard| {
+                    let pl = guard.read().ok()?;
+                    if pl.dimension != dim {
+                        return None;
+                    }
+                    let (min_x, min_y, min_z, max_x, max_y, max_z) = pl.world_bounds()?;
+                    ((min_x..=max_x).contains(&pos.x)
+                        && (min_y..=max_y).contains(&pos.y)
+                        && (min_z..=max_z).contains(&pos.z))
+                    .then_some(pl.id)
+                })
+                .collect();
+            if ids.is_empty() {
+                say(host, state, "No placement contains your position");
+                return true;
+            }
+            let desired = match rest.first().map(|s| s.to_ascii_lowercase()) {
+                None => None,
+                Some(word) => match parse_bool(&word) {
+                    Some(v) => Some(v),
+                    None => {
+                        say(host, state, "Usage: /rustematica inside [on|off]");
+                        return true;
+                    }
+                },
+            };
+            let any_visible = ids
+                .iter()
+                .any(|id| state.placement_clone(*id).map(|p| p.visible).unwrap_or(false));
+            let show = desired.unwrap_or(!any_visible);
+            for id in &ids {
+                state.update_placement(*id, |p| p.visible = show);
+            }
+            let _ = state.save_persistent_state();
+            say(
+                host,
+                state,
+                format!(
+                    "{} {} placement(s) at your position",
+                    if show { "Shown" } else { "Hidden" },
+                    ids.len()
+                ),
+            );
+        }
         "shift" | "offset" => {
             let Some(axis) = rest.first().map(|s| s.to_ascii_lowercase()) else {
                 say(host, state, "Usage: /rustematica shift <x|y|z> <delta>");
@@ -1078,6 +1177,16 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
                     let _ = state.save_persistent_state();
                     say(host, state, format!("show_block_outline={}", if v { "on" } else { "off" }));
                 }
+                "show_wrong_blocks" | "show_wrong" | "wrong" | "wrong_blocks" => {
+                    let Some(v) = parse_bool(value) else {
+                        say(host, state, "show_wrong must be on/off");
+                        return true;
+                    };
+                    cfg.show_wrong_blocks = v;
+                    state.config.set(cfg);
+                    let _ = state.save_persistent_state();
+                    say(host, state, format!("show_wrong_blocks={}", if v { "on" } else { "off" }));
+                }
                 "show_origin_marker" | "origin" => {
                     let Some(v) = parse_bool(value) else {
                         say(host, state, "origin must be on/off");
@@ -1139,7 +1248,7 @@ pub fn execute(host: &mut dyn ClientHost, state: &mut ModState, args: &[String])
                     say(
                         host,
                         state,
-                        "Keys: ghost_opacity, easy_place_throttle, show_region_outline, show_block_outline, show_origin_marker, enabled, author, description, air, unloaded",
+                        "Keys: ghost_opacity, easy_place_throttle, show_region_outline, show_block_outline, show_origin_marker, show_wrong_blocks, enabled, author, description, air, unloaded",
                     );
                 }
             }

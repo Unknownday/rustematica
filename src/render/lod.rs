@@ -24,7 +24,6 @@ use crate::placement::placement::{
     ComparisonMode, LayerMode, Placement, RenderStyle,
 };
 use crate::render::index::RenderIndexKey;
-use crate::schematic::palette::PaletteEntry;
 
 /// Dense coarse-grid cells we allow while meshing one placement.
 const MAX_GRID_CELLS: u64 = 4_000_000;
@@ -442,16 +441,16 @@ impl LodCache {
         let volume = wx.saturating_mul(wy).saturating_mul(wz);
 
         // Collect the block states that actually occur under the active layer filter.
-        let mut state_ids: HashMap<usize, u32> = HashMap::new();
+        let mut state_ids: HashMap<String, u32> = HashMap::new();
         let mut state_strings: Vec<Arc<str>> = Vec::new();
         let mut block_count = 0usize;
         for block in placement.iter_blocks(player_world_y) {
             block_count += 1;
-            let entry_key = block.entry as *const PaletteEntry as usize;
-            if !state_ids.contains_key(&entry_key) {
+            let text = block.entry.state_string();
+            if !state_ids.contains_key(&text) {
                 let id = state_strings.len() as u32;
-                state_ids.insert(entry_key, id);
-                state_strings.push(Arc::from(block.entry.state_string()));
+                state_ids.insert(text.clone(), id);
+                state_strings.push(Arc::from(text));
             }
         }
         if block_count == 0 {
@@ -647,12 +646,10 @@ fn face_color(
     if alpha == 0 {
         return 0;
     }
+    let _ = compare_on;
     let rgb = match status {
-        Some(CellStatus::Match) => {
-            let c = crate::render::status_rgb(Some(CellStatus::Match));
-            [(c >> 16) as u8, (c >> 8) as u8, c as u8]
-        }
-        Some(st) if compare_on => {
+        Some(CellStatus::Match) => return 0,
+        Some(st) if crate::render::baked::is_wrong_status(Some(st)) => {
             let c = crate::render::status_rgb(Some(st));
             [(c >> 16) as u8, (c >> 8) as u8, c as u8]
         }
@@ -674,7 +671,7 @@ fn build_mesh_at_factor(
     factor: u32,
     origin: (i32, i32, i32),
     dims: (usize, usize, usize),
-    state_ids: &HashMap<usize, u32>,
+    state_ids: &HashMap<String, u32>,
     natural: &[[[u8; 3]; 6]],
 ) -> Option<Vec<WorldQuad>> {
     let (min_x, min_y, min_z) = origin;
@@ -706,6 +703,9 @@ fn build_mesh_at_factor(
         let mut code = 0u8;
         if let Some(cells_scanned) = scan_cells {
             let status = status_at(cells_scanned, wx, wy, wz);
+            if status == Some(CellStatus::Match) {
+                continue;
+            }
             if compare_on {
                 let allowed = if highlight_only {
                     matches!(
@@ -747,8 +747,8 @@ fn build_mesh_at_factor(
             continue;
         }
         let idx = cx + cz * gw + cy * gw * gd;
-        let entry_key = block.entry as *const PaletteEntry as usize;
-        let Some(&state_id) = state_ids.get(&entry_key) else {
+        let text = block.entry.state_string();
+        let Some(&state_id) = state_ids.get(&text) else {
             continue;
         };
         if grid[idx] == 0 {
@@ -1199,19 +1199,19 @@ fn build_textured_scene(
     let wy = (max_y as i64 - min_y as i64 + 1).max(1) as u64;
     let wz = (max_z as i64 - min_z as i64 + 1).max(1) as u64;
 
-    let mut state_ids: HashMap<usize, u32> = HashMap::new();
+    let mut state_ids: HashMap<String, u32> = HashMap::new();
     let mut state_strings: Vec<Arc<str>> = Vec::new();
     let mut block_count = 0usize;
     for block in placement.iter_blocks(player_world_y) {
         block_count += 1;
-        let entry_key = block.entry as *const PaletteEntry as usize;
-        if !state_ids.contains_key(&entry_key) {
+        let text = block.entry.state_string();
+        if !state_ids.contains_key(&text) {
             if state_strings.len() >= RAY_MAX_STATES || state_strings.len() >= 0xFFFE {
                 return None;
             }
             let id = state_strings.len() as u32;
-            state_ids.insert(entry_key, id);
-            state_strings.push(Arc::from(block.entry.state_string()));
+            state_ids.insert(text.clone(), id);
+            state_strings.push(Arc::from(text));
         }
     }
     if block_count == 0 {
@@ -1325,7 +1325,7 @@ fn build_textured_mesh_at_factor(
     factor: u32,
     origin: (i32, i32, i32),
     dims: (usize, usize, usize),
-    state_ids: &HashMap<usize, u32>,
+    state_ids: &HashMap<String, u32>,
 ) -> Option<Vec<TexturedQuad>> {
     let (min_x, min_y, min_z) = origin;
     let (gw, gh, gd) = dims;
@@ -1344,6 +1344,9 @@ fn build_textured_mesh_at_factor(
         let mut code = 0u8;
         if let Some(scanned) = scan_cells {
             let status = status_at(scanned, wx_b, wy_b, wz_b);
+            if status == Some(CellStatus::Match) {
+                continue;
+            }
             if compare_on {
                 let allowed = if highlight_only {
                     matches!(
@@ -1385,8 +1388,8 @@ fn build_textured_mesh_at_factor(
             continue;
         }
         let idx = cx + cz * gw + cy * gw * gd;
-        let entry_key = block.entry as *const PaletteEntry as usize;
-        let Some(&state_id) = state_ids.get(&entry_key) else {
+        let text = block.entry.state_string();
+        let Some(&state_id) = state_ids.get(&text) else {
             continue;
         };
         let state_bits = state_id.saturating_add(1) & 0xFFFF;
@@ -1633,19 +1636,19 @@ fn build_ray_scene(
     let wz = (max_z as i64 - min_z as i64 + 1).max(1) as u64;
 
     // Collect active palette states in placement order.
-    let mut state_ids: HashMap<usize, u32> = HashMap::new();
+    let mut state_ids: HashMap<String, u32> = HashMap::new();
     let mut state_strings: Vec<Arc<str>> = Vec::new();
     let mut block_count = 0usize;
     for block in placement.iter_blocks(player_world_y) {
         block_count += 1;
-        let entry_key = block.entry as *const PaletteEntry as usize;
-        if !state_ids.contains_key(&entry_key) {
+        let text = block.entry.state_string();
+        if !state_ids.contains_key(&text) {
             if state_strings.len() >= RAY_MAX_STATES || state_strings.len() >= 0xFFFE {
                 return None;
             }
             let id = state_strings.len() as u32;
-            state_ids.insert(entry_key, id);
-            state_strings.push(Arc::from(block.entry.state_string()));
+            state_ids.insert(text.clone(), id);
+            state_strings.push(Arc::from(text));
         }
     }
     if block_count == 0 {
@@ -1693,6 +1696,9 @@ fn build_ray_scene(
         let mut code = 0u8;
         if let Some(scanned) = scan_cells {
             let status = status_at(scanned, wx_b, wy_b, wz_b);
+            if status == Some(CellStatus::Match) {
+                continue;
+            }
             if compare_on {
                 let allowed = if highlight_only {
                     matches!(
@@ -1734,8 +1740,8 @@ fn build_ray_scene(
             continue;
         }
         let idx = cx + cz * gw + cy * gw * gd;
-        let entry_key = block.entry as *const PaletteEntry as usize;
-        let Some(&state_id) = state_ids.get(&entry_key) else {
+        let text = block.entry.state_string();
+        let Some(&state_id) = state_ids.get(&text) else {
             continue;
         };
         let state_bits = state_id.saturating_add(1) & 0xFFFF;
@@ -2039,17 +2045,16 @@ mod tests {
     }
 
     #[test]
-    fn face_color_applies_status_and_alpha() {
+    fn face_color_keeps_missing_natural_and_hides_match() {
         let natural = [[[100u8, 200, 50]; 6]];
-        // Compare off: missing block keeps its natural colour and opacity.
         let c = face_color(&natural, 0, 2, 1, 170, false);
         assert_eq!((c >> 24) as u8, 170);
-        // Compare on: missing block is highlighted with the missing colour.
-        let c = face_color(&natural, 0, 2, 1, 170, true);
-        assert_eq!((c >> 24) as u8, 170);
-        assert_ne!(c, face_color(&natural, 0, 0, 1, 170, true));
-        // Matched block is green and raised in alpha.
-        let c = face_color(&natural, 0, 1, 1, 170, false);
-        assert_eq!((c >> 24) as u8, 235);
+        assert_eq!(c, face_color(&natural, 0, 0, 1, 170, true));
+        // Matched block is hidden.
+        assert_eq!(face_color(&natural, 0, 1, 1, 170, false), 0);
+        // Wrong blocks are highlighted red.
+        let wrong = face_color(&natural, 0, 3, 1, 170, true);
+        assert_eq!((wrong >> 24) as u8, 240);
+        assert_ne!(wrong, face_color(&natural, 0, 2, 1, 170, true));
     }
 }

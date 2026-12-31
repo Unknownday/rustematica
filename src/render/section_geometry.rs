@@ -73,7 +73,7 @@ pub struct PreparedQuad {
 /// Immutable per-section geometry snapshot shared with the meshing workers.
 #[derive(Default)]
 pub struct SectionScene {
-    sections: HashMap<[i32; 3], Vec<PreparedQuad>>,
+    sections: HashMap<[i32; 3], Arc<Vec<PreparedQuad>>>,
     quads: usize,
 }
 
@@ -92,8 +92,32 @@ impl SectionScene {
 
     fn push(&mut self, origin: [i32; 3], quad: PreparedQuad) {
         self.quads += 1;
-        self.sections.entry(origin).or_default().push(quad);
+        let list = self
+            .sections
+            .entry(origin)
+            .or_insert_with(|| Arc::new(Vec::new()));
+        Arc::make_mut(list).push(quad);
     }
+}
+
+/// Replace one section's quads in the published scene, sharing every other
+/// section's immutable list. Used after a single block changes so the client
+/// does not rebuild or remesh the whole placement.
+pub fn update_section(origin: [i32; 3], quads: Vec<PreparedQuad>) {
+    let mut guard = scene_cell().write().unwrap_or_else(|e| e.into_inner());
+    let old = Arc::clone(&guard);
+    let mut sections = old.sections.clone();
+    let old_len = old.sections.get(&origin).map(|v| v.len()).unwrap_or(0);
+    let new_count = old.quads.saturating_sub(old_len).saturating_add(quads.len());
+    if quads.is_empty() {
+        sections.remove(&origin);
+    } else {
+        sections.insert(origin, Arc::new(quads));
+    }
+    *guard = Arc::new(SectionScene {
+        sections,
+        quads: new_count,
+    });
 }
 
 static SCENE: OnceLock<RwLock<Arc<SectionScene>>> = OnceLock::new();
@@ -101,6 +125,62 @@ static BIOME_PARITY: AtomicU32 = AtomicU32::new(0);
 
 fn scene_cell() -> &'static RwLock<Arc<SectionScene>> {
     SCENE.get_or_init(|| RwLock::new(Arc::new(SectionScene::default())))
+}
+
+struct VisualCache {
+    version: u64,
+    visuals: HashMap<String, StateVisual>,
+    highlight: Option<Arc<str>>,
+}
+
+static VISUALS: OnceLock<RwLock<VisualCache>> = OnceLock::new();
+
+fn visual_cell() -> &'static RwLock<VisualCache> {
+    VISUALS.get_or_init(|| {
+        RwLock::new(VisualCache {
+            version: u64::MAX,
+            visuals: HashMap::new(),
+            highlight: None,
+        })
+    })
+}
+
+fn cached_highlight(host: &dyn ClientHost) -> Option<Arc<str>> {
+    let version = host.block_sprites_version();
+    let mut cache = visual_cell().write().unwrap_or_else(|e| e.into_inner());
+    if cache.version != version {
+        cache.version = version;
+        cache.visuals.clear();
+        cache.highlight = resolve_highlight_sprite(host);
+    }
+    cache.highlight.clone()
+}
+
+fn cached_visual(
+    host: &dyn ClientHost,
+    state_string: &str,
+    highlight: Option<&Arc<str>>,
+) -> StateVisual {
+    let version = host.block_sprites_version();
+    {
+        let cache = visual_cell().read().unwrap_or_else(|e| e.into_inner());
+        if cache.version == version {
+            if let Some(visual) = cache.visuals.get(state_string) {
+                return visual.clone();
+            }
+        }
+    }
+    let visual = resolve_visual(host, state_string, highlight);
+    let mut cache = visual_cell().write().unwrap_or_else(|e| e.into_inner());
+    if cache.version != version {
+        cache.version = version;
+        cache.visuals.clear();
+        cache.highlight = resolve_highlight_sprite(host);
+    }
+    cache
+        .visuals
+        .insert(state_string.to_string(), visual.clone());
+    visual
 }
 
 pub fn current_scene() -> Arc<SectionScene> {
@@ -112,6 +192,7 @@ pub fn current_scene() -> Arc<SectionScene> {
 
 pub fn publish_scene(scene: Arc<SectionScene>) {
     *scene_cell().write().unwrap_or_else(|e| e.into_inner()) = scene;
+    clear_layouts();
 }
 
 pub fn clear_scene() {
@@ -142,7 +223,7 @@ impl SectionGeometry for HugeSectionGeometry {
             // drop the section's schematic quads entirely.
             return;
         }
-        for q in quads {
+        for q in quads.iter() {
             let added = context.add(
                 &q.sprite,
                 SectionQuad {
@@ -192,6 +273,7 @@ struct FaceLayer {
     cutout: bool,
 }
 
+#[derive(Clone)]
 struct StateVisual {
     block_state: Option<mod_api::BlockState>,
     block_id: String,
@@ -437,6 +519,8 @@ pub struct SceneSource<'a> {
     pub faces: bool,
     /// Emit block outline strips around exposed faces (Block outline toggle).
     pub outline: bool,
+    /// Draw wrong blocks/states highlighted red (display toggle).
+    pub show_wrong: bool,
 }
 
 fn bilinear(corners: &[[f32; 3]; 4], u: f32, v: f32) -> [f32; 3] {
@@ -586,71 +670,250 @@ fn push_outline_face(
     }
 }
 
+fn cell_code(source: &SceneSource<'_>, status: Option<CellStatus>) -> Option<u8> {
+    if source.scan_cells.is_none() {
+        return Some(0);
+    }
+    if status == Some(CellStatus::Match) {
+        return None;
+    }
+    if !source.show_wrong
+        && matches!(
+            status,
+            Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+        )
+    {
+        return None;
+    }
+    let compare_on = source.placement.comparison_mode != ComparisonMode::Off;
+    if compare_on {
+        let highlight_only = source.placement.comparison_mode == ComparisonMode::OnHighlight;
+        if highlight_only
+            && !matches!(
+                status,
+                Some(CellStatus::Missing)
+                    | Some(CellStatus::WrongBlock)
+                    | Some(CellStatus::WrongState)
+            )
+        {
+            return None;
+        }
+        if source.placement.render_style == RenderStyle::Missing
+            && status != Some(CellStatus::Missing)
+        {
+            return None;
+        }
+        if source.placement.render_style == RenderStyle::WrongBlock
+            && !matches!(
+                status,
+                Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+            )
+        {
+            return None;
+        }
+    }
+    Some(status_code(status))
+}
+
+fn state_index(
+    host: &dyn ClientHost,
+    state_string: String,
+    highlight: Option<&Arc<str>>,
+    visuals: &mut Vec<StateVisual>,
+    visual_by_state: &mut HashMap<String, usize>,
+) -> usize {
+    if let Some(&idx) = visual_by_state.get(&state_string) {
+        return idx;
+    }
+    let visual = cached_visual(host, &state_string, highlight);
+    let idx = visuals.len();
+    visuals.push(visual);
+    visual_by_state.insert(state_string, idx);
+    idx
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_source_cells(
+    host: &dyn ClientHost,
+    source: &SceneSource<'_>,
+    cells: &[(i32, i32, i32, usize, u8)],
+    occluders: &HashSet<(i32, i32, i32)>,
+    visuals: &[StateVisual],
+    highlight: Option<&Arc<str>>,
+    scene: &mut SectionScene,
+) {
+    let placement = source.placement;
+    for &(wx, wy, wz, state_idx, code) in cells {
+        let visual = &visuals[state_idx];
+        let status = status_from_code(code);
+        // Only wrong blocks/states are highlighted red. Missing blocks
+        // keep their normal textured appearance.
+        let flat_status = match status {
+            Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState) => status,
+            _ => None,
+        };
+        let alpha = crate::render::ghost_alpha(status, placement.opacity);
+        if alpha == 0 || (!source.faces && !source.outline) {
+            continue;
+        }
+        let origin = [floor_section(wx), floor_section(wy), floor_section(wz)];
+        let block_offset = [
+            (wx - origin[0]) as f32,
+            (wy - origin[1]) as f32,
+            (wz - origin[2]) as f32,
+        ];
+        let outline_rgb = match flat_status {
+            Some(st) => status_rgb_u8(st),
+            None => OUTLINE_NEUTRAL_RGB,
+        };
+        for side in 0..6 {
+            let (dx, dy, dz) = SIDE_OFFSETS[side];
+            let nx = wx + dx;
+            let ny = wy + dy;
+            let nz = wz + dz;
+            // Sections are built independently: a block only culls a
+            // neighbour's face inside the same section, so editing one block
+            // never requires remeshing the neighbouring section.
+            let same_section = floor_section(nx) == origin[0]
+                && floor_section(ny) == origin[1]
+                && floor_section(nz) == origin[2];
+            if same_section && occluders.contains(&(nx, ny, nz)) {
+                continue;
+            }
+            if source.faces {
+                let shade = SIDE_SHADE[side];
+                for layer in &visual.faces[side] {
+                    let (sprite, rgb, translucent) = if let Some(st) = flat_status {
+                        let rgb = shade_rgb(status_rgb_u8(st), shade);
+                        let sprite = highlight.unwrap_or(&layer.sprite).clone();
+                        (sprite, rgb, false)
+                    } else {
+                        let tint = if layer.tint_index >= 0 {
+                            visual
+                                .block_state
+                                .and_then(|state| {
+                                    host.block_tint_color(
+                                        state,
+                                        layer.tint_index,
+                                        [wx, wy, wz],
+                                    )
+                                })
+                                .map(|c| {
+                                    [
+                                        ((c >> 16) & 0xFF) as u8,
+                                        ((c >> 8) & 0xFF) as u8,
+                                        (c & 0xFF) as u8,
+                                    ]
+                                })
+                                .unwrap_or_else(|| {
+                                    let c = crate::render::tint_index_color(
+                                        &visual.block_id,
+                                        layer.tint_index,
+                                    );
+                                    [
+                                        ((c >> 16) & 0xFF) as u8,
+                                        ((c >> 8) & 0xFF) as u8,
+                                        (c & 0xFF) as u8,
+                                    ]
+                                })
+                        } else {
+                            [255, 255, 255]
+                        };
+                        let tinted = match visual.fallback_rgb {
+                            Some(fb) => mul_rgb(tint, fb),
+                            None => tint,
+                        };
+                        let rgb = shade_rgb(tinted, shade);
+                        (layer.sprite.clone(), rgb, layer.translucent)
+                    };
+                    let positions = layer.corners.map(|p| {
+                        [
+                            (block_offset[0] + p[0]).clamp(0.0, 16.0),
+                            (block_offset[1] + p[1]).clamp(0.0, 16.0),
+                            (block_offset[2] + p[2]).clamp(0.0, 16.0),
+                        ]
+                    });
+                    let color = 0xFF00_0000u32
+                        | (u32::from(rgb[0]) << 16)
+                        | (u32::from(rgb[1]) << 8)
+                        | u32::from(rgb[2]);
+                    scene.push(
+                        origin,
+                        PreparedQuad {
+                            sprite,
+                            positions,
+                            uvs: layer.uvs,
+                            color,
+                            light: GHOST_LIGHT,
+                            translucent,
+                        },
+                    );
+                }
+            }
+            if source.outline {
+                if let Some(outline_sprite) = highlight {
+                    // Overlay layers (grass side tint) often repeat the base
+                    // face geometry; outline each distinct face once.
+                    let mut seen: Vec<[[f32; 3]; 4]> = Vec::new();
+                    for layer in &visual.faces[side] {
+                        let duplicate = seen.iter().any(|other| {
+                            other.iter().zip(layer.corners.iter()).all(|(a, b)| {
+                                (a[0] - b[0]).abs() < 1.0e-4
+                                    && (a[1] - b[1]).abs() < 1.0e-4
+                                    && (a[2] - b[2]).abs() < 1.0e-4
+                            })
+                        });
+                        if duplicate {
+                            continue;
+                        }
+                        seen.push(layer.corners);
+                        push_outline_face(
+                            scene,
+                            origin,
+                            block_offset,
+                            &layer.corners,
+                            outline_rgb,
+                            outline_sprite,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Build the complete per-section quad snapshot for the given huge placements.
 pub fn build_scene(host: &dyn ClientHost, sources: &[SceneSource<'_>]) -> SectionScene {
     let mut scene = SectionScene::default();
     if sources.is_empty() {
         return scene;
     }
-    let highlight = resolve_highlight_sprite(host);
+    let highlight = cached_highlight(host);
     let mut visuals: Vec<StateVisual> = Vec::new();
     let mut visual_by_state: HashMap<String, usize> = HashMap::new();
-
     for source in sources {
         let placement = source.placement;
-        let compare_on = placement.comparison_mode != ComparisonMode::Off;
-        let highlight_only = placement.comparison_mode == ComparisonMode::OnHighlight;
-        let is_missing_style = placement.render_style == RenderStyle::Missing;
-        let is_wrong_style = placement.render_style == RenderStyle::WrongBlock;
-
         let mut cells: Vec<(i32, i32, i32, usize, u8)> = Vec::new();
         let mut occupied: HashSet<(i32, i32, i32)> = HashSet::new();
-        // Only opaque full cubes occlude neighbour faces; partial blocks such
-        // as snow layers, slabs and stairs leave the neighbouring face visible.
         let mut occluders: HashSet<(i32, i32, i32)> = HashSet::new();
         for block in placement.iter_blocks(source.player_world_y) {
             let wx = block.world.x;
             let wy = block.world.y;
             let wz = block.world.z;
-            let mut code = 0u8;
-            if let Some(scanned) = source.scan_cells {
-                let status = status_at(scanned, wx, wy, wz);
-                if compare_on {
-                    if highlight_only
-                        && !matches!(
-                            status,
-                            Some(CellStatus::Missing)
-                                | Some(CellStatus::WrongBlock)
-                                | Some(CellStatus::WrongState)
-                        )
-                    {
-                        continue;
-                    }
-                    if is_missing_style && status != Some(CellStatus::Missing) {
-                        continue;
-                    }
-                    if is_wrong_style
-                        && !matches!(
-                            status,
-                            Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
-                        )
-                    {
-                        continue;
-                    }
-                }
-                code = status_code(status);
-            }
-            let state_string = block.entry.state_string();
-            let state_idx = match visual_by_state.get(&state_string) {
-                Some(&idx) => idx,
-                None => {
-                    let visual = resolve_visual(host, &state_string, highlight.as_ref());
-                    let idx = visuals.len();
-                    visuals.push(visual);
-                    visual_by_state.insert(state_string, idx);
-                    idx
-                }
+            let status = source
+                .scan_cells
+                .and_then(|cells| status_at(cells, wx, wy, wz));
+            let Some(code) = cell_code(source, status) else {
+                continue;
             };
+            let state_string = block.entry.state_string();
+            let state_idx = state_index(
+                host,
+                state_string,
+                highlight.as_ref(),
+                &mut visuals,
+                &mut visual_by_state,
+            );
             if visuals[state_idx].empty {
                 continue;
             }
@@ -661,47 +924,191 @@ pub fn build_scene(host: &dyn ClientHost, sources: &[SceneSource<'_>]) -> Sectio
                 cells.push((wx, wy, wz, state_idx, code));
             }
         }
+        emit_source_cells(
+            host,
+            source,
+            &cells,
+            &occluders,
+            &visuals,
+            highlight.as_ref(),
+            &mut scene,
+        );
+    }
+    scene
+}
 
-        for &(wx, wy, wz, state_idx, code) in &cells {
-            let visual = &visuals[state_idx];
-            let status = status_from_code(code);
-            // Matched blocks are always highlighted; other comparison
-            // highlights apply when Compare is on (same rule as the old mesh).
-            let flat_status = match status {
-                Some(CellStatus::Match) => Some(CellStatus::Match),
-                Some(st) if compare_on => Some(st),
-                _ => None,
-            };
-            let alpha = crate::render::ghost_alpha(status, placement.opacity);
-            if alpha == 0 {
-                continue;
-            }
-            if !source.faces && !source.outline {
-                continue;
-            }
-            let origin = [floor_section(wx), floor_section(wy), floor_section(wz)];
-            let block_offset = [
-                (wx - origin[0]) as f32,
-                (wy - origin[1]) as f32,
-                (wz - origin[2]) as f32,
+#[derive(Clone, Copy)]
+struct LayoutSource {
+    compare_on: bool,
+    highlight_only: bool,
+    missing_style: bool,
+    wrong_style: bool,
+    show_wrong: bool,
+    opacity: u8,
+    faces: bool,
+    outline: bool,
+}
+
+struct FaceTemplate {
+    sprite: Arc<str>,
+    positions: [[f32; 3]; 4],
+    uvs: [[f32; 2]; 4],
+    color: u32,
+    translucent: bool,
+}
+
+struct OutlineTemplate {
+    positions: [[f32; 3]; 4],
+    uvs: [[f32; 2]; 4],
+}
+
+struct LayoutCell {
+    wx: i32,
+    wy: i32,
+    wz: i32,
+    source: u16,
+    occluder: bool,
+    faces: [Vec<FaceTemplate>; 6],
+    outlines: [Vec<OutlineTemplate>; 6],
+}
+
+struct SectionLayout {
+    origin: [i32; 3],
+    cells: Vec<LayoutCell>,
+    /// Local block index (0..4095) to cell index + 1, 0 for empty.
+    local: Box<[u16; 4096]>,
+    sources: Vec<LayoutSource>,
+    highlight: Option<Arc<str>>,
+}
+
+static LAYOUTS: OnceLock<RwLock<HashMap<[i32; 3], Arc<SectionLayout>>>> = OnceLock::new();
+
+fn layouts_cell() -> &'static RwLock<HashMap<[i32; 3], Arc<SectionLayout>>> {
+    LAYOUTS.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Drop cached per-section block layouts after a full scene rebuild or config change.
+pub fn clear_layouts() {
+    layouts_cell()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
+fn pack_rgb(rgb: [u8; 3]) -> u32 {
+    0xFF00_0000u32 | (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2])
+}
+
+fn wrong_color_for(side: usize) -> u32 {
+    pack_rgb(shade_rgb(status_rgb_u8(CellStatus::WrongBlock), SIDE_SHADE[side]))
+}
+
+fn outline_strips(
+    corners: &[[f32; 3]; 4],
+    block_offset: [f32; 3],
+) -> Vec<OutlineTemplate> {
+    let Some(normal) = face_normal(corners) else {
+        return Vec::new();
+    };
+    let dist = |a: [f32; 3], b: [f32; 3]| {
+        let dx = a[0] - b[0];
+        let dy = a[1] - b[1];
+        let dz = a[2] - b[2];
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    };
+    let len_u = dist(corners[0], corners[1]);
+    let len_v = dist(corners[0], corners[3]);
+    if len_u < 1.0e-4 || len_v < 1.0e-4 {
+        return Vec::new();
+    }
+    let wu = (OUTLINE_WIDTH_BLOCKS / len_u).clamp(0.002, 0.45);
+    let wv = (OUTLINE_WIDTH_BLOCKS / len_v).clamp(0.002, 0.45);
+    let strips: [(f32, f32, f32, f32); 4] = [
+        (0.0, 0.0, 1.0, wv),
+        (0.0, 1.0 - wv, 1.0, 1.0),
+        (0.0, wv, wu, 1.0 - wv),
+        (1.0 - wu, wv, 1.0, 1.0 - wv),
+    ];
+    let mut out = Vec::with_capacity(4);
+    for (u0, v0, u1, v1) in strips {
+        let mut positions = [[0.0f32; 3]; 4];
+        let params = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)];
+        let mut valid = true;
+        for (i, (u, v)) in params.into_iter().enumerate() {
+            let p = bilinear(corners, u, v);
+            let pos = [
+                block_offset[0] + p[0] + normal[0] * OUTLINE_OFFSET,
+                block_offset[1] + p[1] + normal[1] * OUTLINE_OFFSET,
+                block_offset[2] + p[2] + normal[2] * OUTLINE_OFFSET,
             ];
-            let outline_rgb = match flat_status {
-                Some(st) => status_rgb_u8(st),
-                None => OUTLINE_NEUTRAL_RGB,
-            };
-            for side in 0..6 {
-                let (dx, dy, dz) = SIDE_OFFSETS[side];
-                if occluders.contains(&(wx + dx, wy + dy, wz + dz)) {
-                    continue;
-                }
-                if source.faces {
-                    let shade = SIDE_SHADE[side];
-                    for layer in &visual.faces[side] {
-                        let (sprite, rgb, translucent) = if let Some(st) = flat_status {
-                            let rgb = shade_rgb(status_rgb_u8(st), shade);
-                            let sprite = highlight.as_ref().unwrap_or(&layer.sprite).clone();
-                            (sprite, rgb, false)
-                        } else {
+            if pos.iter().any(|c| *c < -1.0e-4 || *c > 16.0 + 1.0e-4) {
+                valid = false;
+                break;
+            }
+            positions[i] = pos.map(|c| c.clamp(0.0, 16.0));
+        }
+        if valid {
+            out.push(OutlineTemplate {
+                positions,
+                uvs: OUTLINE_UV,
+            });
+        }
+    }
+    out
+}
+
+fn build_layout(host: &dyn ClientHost, sources: &[SceneSource<'_>], origin: [i32; 3]) -> SectionLayout {
+    let highlight = cached_highlight(host);
+    let layout_sources: Vec<LayoutSource> = sources
+        .iter()
+        .map(|source| LayoutSource {
+            compare_on: source.placement.comparison_mode != ComparisonMode::Off,
+            highlight_only: source.placement.comparison_mode == ComparisonMode::OnHighlight,
+            missing_style: source.placement.render_style == RenderStyle::Missing,
+            wrong_style: source.placement.render_style == RenderStyle::WrongBlock,
+            show_wrong: source.show_wrong,
+            opacity: source.placement.opacity,
+            faces: source.faces,
+            outline: source.outline,
+        })
+        .collect();
+    let mut cells = Vec::new();
+    let mut local = Box::new([0u16; 4096]);
+    for (source_index, source) in sources.iter().enumerate() {
+        let placement = source.placement;
+        if let Some((min_x, min_y, min_z, max_x, max_y, max_z)) = placement.world_bounds() {
+            if origin[0] + 15 < min_x
+                || origin[0] > max_x
+                || origin[1] + 15 < min_y
+                || origin[1] > max_y
+                || origin[2] + 15 < min_z
+                || origin[2] > max_z
+            {
+                continue;
+            }
+        }
+        for wy in origin[1]..origin[1] + 16 {
+            for wz in origin[2]..origin[2] + 16 {
+                for wx in origin[0]..origin[0] + 16 {
+                    let Some(state_string) =
+                        placement.state_string_at(wx, wy, wz, source.player_world_y)
+                    else {
+                        continue;
+                    };
+                    let visual = cached_visual(host, &state_string, highlight.as_ref());
+                    if visual.empty {
+                        continue;
+                    }
+                    let block_offset = [
+                        (wx - origin[0]) as f32,
+                        (wy - origin[1]) as f32,
+                        (wz - origin[2]) as f32,
+                    ];
+                    let mut faces: [Vec<FaceTemplate>; 6] = Default::default();
+                    let mut outlines: [Vec<OutlineTemplate>; 6] = Default::default();
+                    for side in 0..6 {
+                        let shade = SIDE_SHADE[side];
+                        for layer in &visual.faces[side] {
                             let tint = if layer.tint_index >= 0 {
                                 visual
                                     .block_state
@@ -738,64 +1145,258 @@ pub fn build_scene(host: &dyn ClientHost, sources: &[SceneSource<'_>]) -> Sectio
                                 None => tint,
                             };
                             let rgb = shade_rgb(tinted, shade);
-                            (layer.sprite.clone(), rgb, layer.translucent)
-                        };
-                        let positions = layer.corners.map(|p| {
-                            [
-                                (block_offset[0] + p[0]).clamp(0.0, 16.0),
-                                (block_offset[1] + p[1]).clamp(0.0, 16.0),
-                                (block_offset[2] + p[2]).clamp(0.0, 16.0),
-                            ]
-                        });
-                        let color = 0xFF00_0000u32
-                            | (u32::from(rgb[0]) << 16)
-                            | (u32::from(rgb[1]) << 8)
-                            | u32::from(rgb[2]);
+                            let positions = layer.corners.map(|p| {
+                                [
+                                    (block_offset[0] + p[0]).clamp(0.0, 16.0),
+                                    (block_offset[1] + p[1]).clamp(0.0, 16.0),
+                                    (block_offset[2] + p[2]).clamp(0.0, 16.0),
+                                ]
+                            });
+                            faces[side].push(FaceTemplate {
+                                sprite: layer.sprite.clone(),
+                                positions,
+                                uvs: layer.uvs,
+                                color: pack_rgb(rgb),
+                                translucent: layer.translucent,
+                            });
+                        }
+                        if source.outline && highlight.is_some() {
+                            let mut seen: Vec<[[f32; 3]; 4]> = Vec::new();
+                            for layer in &visual.faces[side] {
+                                let duplicate = seen.iter().any(|other| {
+                                    other.iter().zip(layer.corners.iter()).all(|(a, b)| {
+                                        (a[0] - b[0]).abs() < 1.0e-4
+                                            && (a[1] - b[1]).abs() < 1.0e-4
+                                            && (a[2] - b[2]).abs() < 1.0e-4
+                                    })
+                                });
+                                if duplicate {
+                                    continue;
+                                }
+                                seen.push(layer.corners);
+                                outlines[side].extend(outline_strips(
+                                    &layer.corners,
+                                    block_offset,
+                                ));
+                            }
+                        }
+                    }
+                    let local_x = (wx - origin[0]) as usize;
+                    let local_y = (wy - origin[1]) as usize;
+                    let local_z = (wz - origin[2]) as usize;
+                    let idx = local_x + local_z * 16 + local_y * 256;
+                    if cells.len() >= u16::MAX as usize - 1 {
+                        continue;
+                    }
+                    local[idx] = cells.len() as u16 + 1;
+                    cells.push(LayoutCell {
+                        wx,
+                        wy,
+                        wz,
+                        source: source_index as u16,
+                        occluder: visual.occluder,
+                        faces,
+                        outlines,
+                    });
+                }
+            }
+        }
+    }
+    SectionLayout {
+        origin,
+        cells,
+        local,
+        sources: layout_sources,
+        highlight,
+    }
+}
+
+fn layout_visible(source: &LayoutSource, status: Option<CellStatus>) -> bool {
+    if status == Some(CellStatus::Match) {
+        return false;
+    }
+    if !source.show_wrong
+        && matches!(
+            status,
+            Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+        )
+    {
+        return false;
+    }
+    if source.compare_on {
+        if source.highlight_only
+            && !matches!(
+                status,
+                Some(CellStatus::Missing)
+                    | Some(CellStatus::WrongBlock)
+                    | Some(CellStatus::WrongState)
+            )
+        {
+            return false;
+        }
+        if source.missing_style && status != Some(CellStatus::Missing) {
+            return false;
+        }
+        if source.wrong_style
+            && !matches!(
+                status,
+                Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+            )
+        {
+            return false;
+        }
+    }
+    let alpha = crate::render::ghost_alpha(status, source.opacity);
+    alpha != 0
+}
+
+fn emit_layout_section(
+    layout: &SectionLayout,
+    scan_lists: &[Option<&[ScannedCell]>],
+    scene: &mut SectionScene,
+) {
+    let origin = layout.origin;
+    let mut statuses: Vec<Option<CellStatus>> = Vec::with_capacity(layout.cells.len());
+    let mut visible: Vec<bool> = Vec::with_capacity(layout.cells.len());
+    for cell in &layout.cells {
+        let source = &layout.sources[cell.source as usize];
+        let scan = scan_lists.get(cell.source as usize).copied().flatten();
+        let status = scan.and_then(|cells| status_at(cells, cell.wx, cell.wy, cell.wz));
+        statuses.push(status);
+        visible.push(layout_visible(source, status));
+    }
+    for (cell_index, cell) in layout.cells.iter().enumerate() {
+        if !visible[cell_index] {
+            continue;
+        }
+        let source = &layout.sources[cell.source as usize];
+        let status = statuses[cell_index];
+        let wrong = matches!(
+            status,
+            Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+        );
+        if !source.faces && !source.outline {
+            continue;
+        }
+        let outline_rgb = if wrong {
+            status_rgb_u8(CellStatus::WrongBlock)
+        } else {
+            OUTLINE_NEUTRAL_RGB
+        };
+        for side in 0..6 {
+            let (dx, dy, dz) = SIDE_OFFSETS[side];
+            let nx = cell.wx + dx;
+            let ny = cell.wy + dy;
+            let nz = cell.wz + dz;
+            let same_section = floor_section(nx) == origin[0]
+                && floor_section(ny) == origin[1]
+                && floor_section(nz) == origin[2];
+            if same_section {
+                let lx = (nx - origin[0]) as usize;
+                let ly = (ny - origin[1]) as usize;
+                let lz = (nz - origin[2]) as usize;
+                let neighbor = layout.local[lx + lz * 16 + ly * 256] as usize;
+                if neighbor > 0 {
+                    let ni = neighbor - 1;
+                    let nc = &layout.cells[ni];
+                    if nc.source == cell.source
+                        && nc.occluder
+                        && visible.get(ni).copied().unwrap_or(false)
+                    {
+                        continue;
+                    }
+                }
+            }
+            if source.faces {
+                for face in &cell.faces[side] {
+                    let (sprite, color, translucent) = if wrong {
+                        (
+                            layout.highlight.clone().unwrap_or_else(|| face.sprite.clone()),
+                            wrong_color_for(side),
+                            false,
+                        )
+                    } else {
+                        (face.sprite.clone(), face.color, face.translucent)
+                    };
+                    scene.push(
+                        origin,
+                        PreparedQuad {
+                            sprite,
+                            positions: face.positions,
+                            uvs: face.uvs,
+                            color,
+                            light: GHOST_LIGHT,
+                            translucent,
+                        },
+                    );
+                }
+            }
+            if source.outline {
+                if let Some(outline_sprite) = layout.highlight.as_ref() {
+                    let color = pack_rgb(outline_rgb);
+                    for strip in &cell.outlines[side] {
                         scene.push(
                             origin,
                             PreparedQuad {
-                                sprite,
-                                positions,
-                                uvs: layer.uvs,
+                                sprite: outline_sprite.clone(),
+                                positions: strip.positions,
+                                uvs: strip.uvs,
                                 color,
                                 light: GHOST_LIGHT,
-                                translucent,
+                                translucent: false,
                             },
                         );
-                    }
-                }
-                if source.outline {
-                    if let Some(outline_sprite) = highlight.as_ref() {
-                        // Overlay layers (grass side tint) often repeat the base
-                        // face geometry; outline each distinct face once.
-                        let mut seen: Vec<[[f32; 3]; 4]> = Vec::new();
-                        for layer in &visual.faces[side] {
-                            let duplicate = seen.iter().any(|other| {
-                                other.iter().zip(layer.corners.iter()).all(|(a, b)| {
-                                    (a[0] - b[0]).abs() < 1.0e-4
-                                        && (a[1] - b[1]).abs() < 1.0e-4
-                                        && (a[2] - b[2]).abs() < 1.0e-4
-                                })
-                            });
-                            if duplicate {
-                                continue;
-                            }
-                            seen.push(layer.corners);
-                            push_outline_face(
-                                &mut scene,
-                                origin,
-                                block_offset,
-                                &layer.corners,
-                                outline_rgb,
-                                outline_sprite,
-                            );
-                        }
                     }
                 }
             }
         }
     }
+}
+
+fn layout_for(
+    host: &dyn ClientHost,
+    sources: &[SceneSource<'_>],
+    origin: [i32; 3],
+) -> Arc<SectionLayout> {
+    if let Some(existing) = layouts_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&origin)
+        .cloned()
+    {
+        return existing;
+    }
+    let layout = Arc::new(build_layout(host, sources, origin));
+    layouts_cell()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(origin, layout.clone());
+    layout
+}
+
+/// Rebuild only one world section (16x16x16 block origin) of the scene.
+/// Used when a single block changes so the changed section can show the new
+/// status without rebuilding the whole placement or remeshing the terrain.
+/// Block visuals and static face geometry are cached per section; a block
+/// change only re-applies the live comparison statuses to that cache.
+pub fn build_section(
+    host: &dyn ClientHost,
+    sources: &[SceneSource<'_>],
+    origin: [i32; 3],
+) -> Vec<PreparedQuad> {
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    let layout = layout_for(host, sources, origin);
+    let scan_lists: Vec<Option<&[ScannedCell]>> =
+        sources.iter().map(|source| source.scan_cells).collect();
+    let mut scene = SectionScene::default();
+    emit_layout_section(&layout, &scan_lists, &mut scene);
     scene
+        .sections
+        .remove(&origin)
+        .map(|arc| arc.as_ref().clone())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -921,7 +1522,7 @@ mod tests {
             .fold(f32::INFINITY, f32::min);
         // Strips sit just above the top face (block y=3, face y=4).
         assert!((min_y - 4.008).abs() < 1.0e-3, "min_y={min_y}");
-        for q in quads {
+        for q in quads.iter() {
             assert_eq!(q.color & 0x00FF_FFFF, 0x009F_CBFF);
             assert!(!q.translucent);
             assert_eq!(q.light, GHOST_LIGHT);
@@ -949,7 +1550,7 @@ mod tests {
         );
         assert_eq!(scene.quad_count(), 4);
         assert!(scene.sections.contains_key(&[-16, 0, 0]));
-        for q in scene.sections.get(&[-16, 0, 0]).unwrap() {
+        for q in scene.sections.get(&[-16, 0, 0]).unwrap().iter() {
             for p in q.positions {
                 for c in p {
                     assert!((0.0..=16.0).contains(&c), "corner outside section: {p:?}");

@@ -303,6 +303,9 @@ impl FileStorage {
         if let Some(v) = value.get_bool("show_origin_marker") {
             config.show_origin_marker = v;
         }
+        if let Some(v) = value.get_bool("show_wrong_blocks") {
+            config.show_wrong_blocks = v;
+        }
         if let Some(v) = value.get_i64("easy_place_throttle") {
             config.easy_place_throttle = v.clamp(0, 1000) as i32;
         }
@@ -348,6 +351,7 @@ impl FileStorage {
             ("show_region_outline", Json::Bool(config.show_region_outline)),
             ("show_block_outline", Json::Bool(config.show_block_outline)),
             ("show_origin_marker", Json::Bool(config.show_origin_marker)),
+            ("show_wrong_blocks", Json::Bool(config.show_wrong_blocks)),
             ("easy_place_throttle", Json::Int(config.easy_place_throttle as i64)),
             ("export_entities", Json::Bool(config.export_entities)),
             ("export_block_entities", Json::Bool(config.export_block_entities)),
@@ -513,6 +517,7 @@ mod tests {
         cfg.ghost_opacity = 90;
         cfg.show_region_outline = false;
         cfg.show_block_outline = false;
+        cfg.show_wrong_blocks = false;
         cfg.export_air = true;
         cfg.gui_scale = 2;
         assert!(storage.save_config(&cfg));
@@ -520,6 +525,7 @@ mod tests {
         assert_eq!(loaded.ghost_opacity, 90);
         assert!(!loaded.show_region_outline);
         assert!(!loaded.show_block_outline);
+        assert!(!loaded.show_wrong_blocks);
         assert!(loaded.export_air);
         assert_eq!(loaded.gui_scale, 2);
         assert_eq!(loaded.ghost_opacity, cfg.ghost_opacity);

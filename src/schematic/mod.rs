@@ -9,6 +9,7 @@ pub mod nbt;
 pub mod palette;
 pub mod region;
 pub mod sponge;
+pub mod state_transform;
 pub mod transform;
 pub mod validation;
 
@@ -18,5 +19,6 @@ pub use metadata::*;
 pub use nbt::*;
 pub use palette::*;
 pub use region::*;
+pub use state_transform::*;
 pub use transform::*;
 pub use validation::*;

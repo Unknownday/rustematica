@@ -411,12 +411,13 @@ pub fn is_unplaced_ghost(block: &GhostBlockData) -> bool {
 }
 
 fn block_outline_color(status: Option<CellStatus>, opacity: u8, strong: bool) -> u32 {
-    let rgb = match status {
-        Some(CellStatus::Missing) => 0x00FF_A0A0,
-        Some(CellStatus::WrongBlock) => 0x00FF_C08A,
-        Some(CellStatus::WrongState) => 0x00FF_A0FF,
-        Some(CellStatus::Match) => 0x009C_FF9C,
-        _ => 0x009F_CBFF,
+    let rgb = if matches!(
+        status,
+        Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+    ) {
+        0x00FF_2424
+    } else {
+        0x009F_CBFF
     };
     let alpha = if strong {
         // Textured section-mesh blocks need a clearly visible edge.
@@ -626,10 +627,12 @@ pub fn block_outline_lines(
             continue;
         }
         let opacity = ((block.color >> 24) & 0xFF) as u8;
-        // Status colours only when comparison highlighting is on (plus the
-        // always-highlighted Match blocks); Compare: off gets the neutral
-        // schematic outline colour instead of the scanner's Missing status.
-        let outline_status = if matches!(block.status, Some(CellStatus::Match)) || block.color_by_status {
+        // Only wrong placements get a coloured outline; unplaced ghosts keep
+        // the neutral schematic outline colour.
+        let outline_status = if matches!(
+            block.status,
+            Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+        ) {
             block.status
         } else {
             None
@@ -699,6 +702,7 @@ pub fn collect_placement_blocks(
     camera: [f64; 3],
     view_distance: f64,
     player_world_y: Option<i32>,
+    show_wrong: bool,
 ) -> Vec<GhostBlockData> {
     let mut blocks = Vec::new();
     if !placement.visible {
@@ -732,6 +736,18 @@ pub fn collect_placement_blocks(
         } else {
             None
         };
+        if has_scan_data && status == Some(CellStatus::Match) {
+            continue;
+        }
+        if has_scan_data
+            && !show_wrong
+            && matches!(
+                status,
+                Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+            )
+        {
+            continue;
+        }
         if show_status && has_scan_data {
             if matches!(placement.comparison_mode, ComparisonMode::OnHighlight)
                 && !matches!(
@@ -760,11 +776,15 @@ pub fn collect_placement_blocks(
                 _ => {}
             }
         }
-        let color = if show_status && has_scan_data {
-            match status {
-                Some(st) => st.color_with_alpha(opacity),
-                None => default_color,
-            }
+        // Unplaced blocks keep the normal ghost colour; only wrong blocks or
+        // wrong states are highlighted red.
+        let color = if has_scan_data
+            && matches!(
+                status,
+                Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+            )
+        {
+            ((opacity as u32) << 24) | crate::render::baked::WRONG_RGB
         } else {
             default_color
         };
@@ -805,6 +825,7 @@ pub fn collect_placement_blocks_indexed(
     view_distance: f64,
     player_world_y: Option<i32>,
     limit: usize,
+    show_wrong: bool,
 ) -> Vec<GhostBlockData> {
     if !placement.visible || limit == 0 {
         return Vec::new();
@@ -843,6 +864,18 @@ pub fn collect_placement_blocks_indexed(
             } else {
                 None
             };
+            if has_scan_data && status == Some(CellStatus::Match) {
+                return None;
+            }
+            if has_scan_data
+                && !show_wrong
+                && matches!(
+                    status,
+                    Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+                )
+            {
+                return None;
+            }
             if status_filter_active {
                 if matches!(comparison_mode, ComparisonMode::OnHighlight)
                     && !matches!(
@@ -878,11 +911,13 @@ pub fn collect_placement_blocks_indexed(
     let mut blocks = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         let status = candidate.meta;
-        let color = if status_filter_active {
-            match status {
-                Some(st) => st.color_with_alpha(opacity),
-                None => default_color,
-            }
+        let color = if has_scan_data
+            && matches!(
+                status,
+                Some(CellStatus::WrongBlock) | Some(CellStatus::WrongState)
+            )
+        {
+            ((opacity as u32) << 24) | crate::render::baked::WRONG_RGB
         } else {
             default_color
         };
@@ -1020,6 +1055,7 @@ mod tests {
                 camera,
                 100.0,
                 Some(64),
+                true,
             );
             let mut indexed = collect_placement_blocks_indexed(
                 &placement,
@@ -1030,6 +1066,7 @@ mod tests {
                 100.0,
                 Some(64),
                 1000,
+                true,
             );
             let key = |b: &GhostBlockData| {
                 (
@@ -1060,6 +1097,7 @@ mod tests {
             100.0,
             Some(64),
             3,
+            true,
         );
         assert_eq!(limited.len(), 3);
     }
@@ -1069,6 +1107,64 @@ mod tests {
         let lines = box_lines([0.0, 0.0, 0.0], [1.0, 2.0, 3.0], 0xFFFFFFFF, 2.0);
         assert_eq!(lines.len(), 12);
         assert!(lines.iter().all(|l| l.width == 2.0 && l.color == 0xFFFFFFFF));
+    }
+
+    #[test]
+    fn matched_blocks_hidden_missing_normal_wrong_red() {
+        let placement = render_test_placement([4, 1, 1], &[1, 1, 1, 1]);
+        let cells = vec![
+            ScannedCell {
+                world: LocalBlockPos::new(0, 64, 0),
+                schematic: LocalBlockPos::new(0, 0, 0),
+                status: CellStatus::Match,
+            },
+            ScannedCell {
+                world: LocalBlockPos::new(1, 64, 0),
+                schematic: LocalBlockPos::new(1, 0, 0),
+                status: CellStatus::Missing,
+            },
+            ScannedCell {
+                world: LocalBlockPos::new(2, 64, 0),
+                schematic: LocalBlockPos::new(2, 0, 0),
+                status: CellStatus::WrongBlock,
+            },
+            ScannedCell {
+                world: LocalBlockPos::new(3, 64, 0),
+                schematic: LocalBlockPos::new(3, 0, 0),
+                status: CellStatus::WrongState,
+            },
+        ];
+        let blocks = collect_placement_blocks(
+            &placement,
+            Some(&cells),
+            [0.0, 64.0, 0.0],
+            100.0,
+            Some(64),
+            true,
+        );
+        assert_eq!(blocks.len(), 3);
+        assert!(blocks.iter().all(|b| b.world_x != 0));
+        let missing = blocks.iter().find(|b| b.world_x == 1).unwrap();
+        assert_eq!(missing.color, default_ghost_color(placement.opacity));
+        assert_eq!(missing.status, Some(CellStatus::Missing));
+        for wrong in blocks.iter().filter(|b| b.world_x >= 2) {
+            assert_eq!(
+                wrong.color,
+                ((placement.opacity.max(240) as u32) << 24)
+                    | crate::render::baked::WRONG_RGB
+            );
+        }
+        // Hiding wrong blocks leaves only the missing ghost.
+        let hidden_wrong = collect_placement_blocks(
+            &placement,
+            Some(&cells),
+            [0.0, 64.0, 0.0],
+            100.0,
+            Some(64),
+            false,
+        );
+        assert_eq!(hidden_wrong.len(), 1);
+        assert_eq!(hidden_wrong[0].status, Some(CellStatus::Missing));
     }
 
     #[test]

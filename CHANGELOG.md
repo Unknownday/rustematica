@@ -2,6 +2,77 @@
 
 All notable changes to Rustematica are documented here.
 
+## [1.4.8] - 2026-12-31
+
+### Fixed
+- **Correct blocks no longer flagged red on rotated or mirrored placements**: the expected block-state handle cache was keyed by the address of a temporary transformed palette entry, so every block after the first compared against the first block's state. It is now keyed by the canonical state string.
+- **Lag when placing/breaking blocks inside a schematic**: incremental comparison updates no longer change the whole-scene key (which previously forced a full scene rebuild, cleared all section layouts, and remeshed all loaded terrain). Per-section layout cache rebuilds are limited to placements overlapping the changed section.
+
+### Tests
+- 165 unit tests passing (2 ignored); added a regression test for rotated expected-state caching.
+
+## [1.4.7] - 2026-12-30
+
+### Changed
+- **Updated for Horizon Nightly `nightly-2026-12-29-fbf1ec3`**: pinned Horizon commit `fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6` (Minecraft Java Edition `26.4.1`, mixins `4b21053b491513f3991272cca1898e39889de06c`).
+- Updated manifests, documentation and project metadata to version `1.4.7` and the new SDK pin. Native build verified with **Horizon Launcher 1.0.16**. Release package: `dist/rustematica-1.4.7.hmod`.
+
+### Tests
+- 164 unit tests passing (2 ignored) against the `fbf1ec3` SDK.
+
+## [1.4.6] - 2026-12-29
+
+### Fixed
+- **Block-state rotation and mirror now match vanilla exactly**: validated every one of the game's 37,840 block states against the prepared `structure-blocks.json` rotate/mirror tables. Fixes stair shapes under mirror, chest type, door hinges, anvil facing, crafter/jigsaw orientation, fire and chorus plant identity, and related oriented blocks so mirrored or rotated placements no longer mark correctly placed blocks red as wrong state.
+
+### Tests
+- 164 unit tests passing (2 ignored); added exact-transform cases for stairs, doors, anvils, chests, crafters and fire.
+
+## [1.4.5] - 2026-12-29
+
+### Changed
+- Section geometry caches a static per-section block layout (faces, tints, outlines, occluders). A block change now only re-applies live comparison statuses to that cache and publishes the section, with no per-change block lookup loop or host model/tint queries.
+- Layouts are invalidated whenever the full scene key changes, so rotation, mirror, config and layer changes rebuild them safely.
+
+### Tests
+- 163 unit tests passing (2 ignored).
+
+## [1.4.4] - 2026-12-29
+
+### Fixed
+- **Lag when placing or breaking blocks**: block changes no longer rebuild the whole section-geometry scene or call `refresh_biome_colors` (which remeshed every loaded terrain section). Only the changed 16x16x16 section is rebuilt and published; the engine's normal block-update remesh picks it up.
+- **Remote (friend) block changes**: comparison updates now apply immediately for server updates too, without waiting for a debounced full-scene rebuild, so correctly placed blocks stop showing red while a friend is building.
+- Comparison report updates and cell fingerprint updates are now O(1) per changed block instead of rescanning all cells. Section geometry building caches resolved block visuals and handles sections independently.
+
+### Tests
+- 163 unit tests passing (2 ignored); added incremental report/fingerprint tests.
+
+## [1.4.3] - 2026-12-29
+
+### Added
+- **Per-placement lock**: `Placement.locked` is saved in the per-world state, with a `Lock: ON/OFF` button on the Places tab and `/rustematica lock [on|off]`. While locked, Move, shift buttons, Alt+arrows, crosshair binding, To player and move commands are refused for that placement only.
+- **Show/hide placements at the player**: hotkey `J` (rebindable in Controls) and `/rustematica inside [on|off]` toggle visibility of placements whose bounds contain the player; the Places Show/Hide button still controls the selected placement.
+- **Oriented block states follow placement rotation and mirror**: stairs, trapdoors, doors, fence gates, logs, signs, rails, fences, walls, panes, chests and buttons remap facing, axis, connections, shape, hinge and sign rotation consistently with the schematic transform.
+
+### Changed
+- **Compare/highlight rendering**: correctly placed blocks are no longer drawn as ghosts (the real block shows), unplaced blocks keep their normal ghost textures, and only wrong blocks/states are highlighted red. Applies to small placements and huge section-geometry placements.
+- **Wrong-block highlight toggle**: Settings tab has a `Wrong: ON/OFF` button (also `/rustematica set show_wrong on|off`) that hides red wrong-block/wrong-state ghosts while keeping verification counts, so temporary blocks like chests do not look like placement mistakes.
+- **Event-driven verification**: the periodic 2-second auto scan is removed. Statuses update on initial scan, on `client_block_changed` for blocks inside a placement, and when **Save state** is pressed; a changed block updates only its cell in cached comparisons.
+- Updated version metadata to `1.4.3`. Release package: `dist/rustematica-1.4.3.hmod`.
+
+### Tests
+- 161 unit tests passing (2 ignored) against the `a397cae` SDK; native build verified with Horizon Launcher 1.0.14 on Nightly 2026-12-28 (`a397cae`). Checked with `Japanese_Estate_Complete.litematic` (122x41x124, 62,750 blocks) rotated 90 degrees, lock and inside-visibility hotkey in game.
+
+## [1.4.2] - 2026-12-29
+
+### Changed
+- **Updated for Horizon Nightly `2026-12-28-a397cae`**: pinned Horizon commit `a397caeaceaf33013856fcc42e439022effa5edb` (Minecraft Java Edition `26.4.1`, mixins `4b21053b491513f3991272cca1898e39889de06c`) and verified with **Horizon Launcher 1.0.14**. The previous Dec 25 pin is no longer downloadable.
+- The source builds unchanged against the content API `0.2` surface; manifests, documentation and release packaging now reference version `1.4.2`. Release package: `dist/rustematica-1.4.2.hmod`.
+- Tested in the game on Nightly `2026-12-28-a397cae`: mod screen, schematic capture and save, placement, ghost blocks (small model-instance path), huge placement section geometry, verification and materials.
+
+### Tests
+- 155 unit tests passing (2 ignored) against the `a397cae` SDK; native build installed and loaded by Horizon Launcher 1.0.14 on Nightly 2026-12-28 (`a397cae`).
+
 ## [1.4.1] - 2026-12-26
 
 ### Changed

@@ -39,6 +39,9 @@ pub struct ComparisonCache {
     pub dimension: String,
     /// Fingerprint of cell statuses; stable across identical rescans.
     pub fingerprint: u64,
+    /// Номер полного сканирования. Меняется только при создании/замене кэша,
+    /// а не при инкрементальном обновлении одной клетки.
+    pub revision: u64,
 }
 
 /// Презентация материала в GUI: локализованное имя, иконка предмета и цвет-заглушка.
@@ -182,6 +185,8 @@ pub struct ModState {
     pub editor_history: History,
     /// Кэш сравнения по ID размещения.
     pub comparisons: HashMap<Uuid, ComparisonCache>,
+    /// Следующий номер ревизии для нового полного кэша сравнения.
+    pub next_comparison_revision: u64,
     /// Состояние Easy Place.
     pub easy_place: EasyPlaceState,
     /// Последнее обновление Easy Place (миллисекунды клиента).
@@ -356,6 +361,7 @@ impl ModState {
             background_progress: None,
             editor_history: History::new(64),
             comparisons: HashMap::new(),
+            next_comparison_revision: 0,
             easy_place: EasyPlaceState::default(),
             last_easy_place_ms: 0,
             easy_place_counter: 0,
@@ -763,6 +769,9 @@ impl ModState {
         placement.opacity = self.config.get().ghost_opacity;
         let id = placement.id;
         self.placements.push(RwLock::new(placement));
+        if !self.auto_verify_queue.contains(&id) {
+            self.auto_verify_queue.push(id);
+        }
         if self.current_placement.is_none() {
             self.current_placement = Some(id);
         }
@@ -797,6 +806,12 @@ impl ModState {
         self.auto_verify_queue.clear();
         self.current_placement = None;
         self.state_dirty = true;
+    }
+
+    /// Следующая ревизия для только что построенного кэша сравнения.
+    pub fn alloc_comparison_revision(&mut self) -> u64 {
+        self.next_comparison_revision = self.next_comparison_revision.wrapping_add(1);
+        self.next_comparison_revision
     }
 
     /// Сбросить кэш сравнения размещения и отменить его авто-проверку.
@@ -1047,6 +1062,7 @@ impl ModState {
             placement.comparison_mode = decoded.comparison_mode;
             placement.visible = decoded.visible;
             placement.placement_mode = decoded.placement_mode;
+            placement.locked = decoded.locked;
             placement.moving = false;
             if let Some(id) = Uuid::parse_str(&decoded.id).ok() {
                 placement.id = id;
@@ -1099,6 +1115,7 @@ pub struct DecodedPlacement {
     pub comparison_mode: ComparisonMode,
     pub visible: bool,
     pub placement_mode: PlacementMode,
+    pub locked: bool,
 }
 
 /// Сериализовать режим слоёв в строку.
@@ -1166,6 +1183,7 @@ fn encode_placement(placement: &Placement, schema_name: &str) -> String {
             "mode",
             Json::String(placement.placement_mode.as_str().to_string()),
         ),
+        ("locked", Json::Bool(placement.locked)),
     ]);
     value.to_string_compact()
 }
@@ -1197,6 +1215,7 @@ fn decode_placement(encoded: &str) -> Option<DecodedPlacement> {
     let visible = value.get_bool("visible").unwrap_or(true);
     let placement_mode = PlacementMode::parse(value.get_str("mode").unwrap_or("free"))
         .unwrap_or(PlacementMode::Free);
+    let locked = value.get_bool("locked").unwrap_or(false);
     Some(DecodedPlacement {
         id: value.get_str("id").unwrap_or("").to_string(),
         schema_name,
@@ -1210,6 +1229,7 @@ fn decode_placement(encoded: &str) -> Option<DecodedPlacement> {
         comparison_mode,
         visible,
         placement_mode,
+        locked,
     })
 }
 
@@ -1329,6 +1349,7 @@ mod tests {
         placement.comparison_mode = ComparisonMode::OnHighlight;
         placement.visible = false;
         placement.placement_mode = PlacementMode::Crosshair;
+        placement.locked = true;
         let id = placement.id;
         state.placements.push(RwLock::new(placement));
         state.current_placement = Some(id);
@@ -1375,6 +1396,7 @@ mod tests {
         assert_eq!(p.comparison_mode, ComparisonMode::OnHighlight);
         assert!(!p.visible);
         assert_eq!(p.placement_mode, PlacementMode::Crosshair);
+        assert!(p.locked);
         assert!(!p.moving);
         let _ = std::fs::remove_dir_all(&dir);
     }

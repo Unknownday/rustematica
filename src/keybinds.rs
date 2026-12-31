@@ -80,6 +80,12 @@ pub const HOTKEYS: &[HotkeySpec] = &[
     },
     // Перемещение схемы (Free placement): Alt + стрелки / PageUp / PageDown.
     HotkeySpec {
+        id: "toggle_inside_visible",
+        default_key: "key.keyboard.j",
+        label: "rustematica.key.toggle_inside_visible",
+        modifiers: 0,
+    },
+    HotkeySpec {
         id: "move_toggle",
         default_key: "key.keyboard.v",
         label: "rustematica.key.move_toggle",
@@ -145,7 +151,7 @@ mod tests {
     #[test]
     fn hotkey_ids_are_unique_and_have_labels() {
         assert!(ids_are_unique());
-        assert_eq!(HOTKEYS.len(), 17);
+        assert_eq!(HOTKEYS.len(), 18);
         for item in HOTKEYS {
             assert!(!item.id.is_empty());
             assert!(item.default_key.starts_with("key.keyboard."));
@@ -200,5 +206,6 @@ mod tests {
         assert_eq!(spec("layer_down").map(|s| s.default_key), Some("key.keyboard.left.bracket"));
         assert_eq!(spec("easy_place").map(|s| s.default_key), Some("key.keyboard.k"));
         assert_eq!(spec("next_placement").map(|s| s.default_key), Some("key.keyboard.n"));
+        assert_eq!(spec("toggle_inside_visible").map(|s| s.default_key), Some("key.keyboard.j"));
     }
 }

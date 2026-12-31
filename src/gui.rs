@@ -130,6 +130,8 @@ pub enum GuiAction {
     ToggleOutline,
     /// Переключить окантовку неустановленных блоков.
     ToggleBlockOutline,
+    /// Показывать/скрывать красную подсветку неправильных блоков.
+    ToggleWrongBlocks,
     /// Переключить маркер начала координат.
     ToggleOrigin,
     /// Включить/выключить Easy Place.
@@ -138,6 +140,8 @@ pub enum GuiAction {
     ToggleMoveMode,
     /// Начать/завершить перемещение текущего размещения.
     ToggleMoving,
+    /// Заблокировать/разблокировать перемещение текущего размещения.
+    ToggleLocked,
     /// Сместить текущее размещение по X/Y/Z.
     ShiftOrigin(i32, i32, i32),
     /// Сохранить состояние и конфиг.
@@ -871,6 +875,11 @@ fn build_placements_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f
             } else {
                 pick(lang, " [hidden]", " [скрыто]")
             };
+            let locked_tag = if pl.locked {
+                pick(lang, " [locked]", " [блок]")
+            } else {
+                ""
+            };
             let stats = either(
                 lang,
                 format!(
@@ -889,12 +898,13 @@ fn build_placements_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f
                 ),
             );
             let label = format!(
-                "{} {} {} {}{}{}",
+                "{} {} {} {}{}{}{}",
                 if is_selected { "★" } else { "•" },
                 short_uuid(id),
                 sname,
                 stats,
                 hidden_tag,
+                locked_tag,
                 mode_tag
             );
             let ry = list_y + (di - scroll) as f32 * ROW_H;
@@ -962,7 +972,12 @@ fn build_placements_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f
                 (pick(lang, "Rot CCW", "Влево").into(), GuiAction::RotateCcw, true, COL_BTN),
                 (pick(lang, "Rot CW", "Вправо").into(), GuiAction::RotateCw, true, COL_BTN),
                 (pick(lang, "Mirror", "Отразить").into(), GuiAction::Mirror, true, COL_BTN),
-                (pick(lang, "To player", "К игроку").into(), GuiAction::MoveToPlayer, true, COL_BTN),
+                (
+                    pick(lang, "To player", "К игроку").into(),
+                    GuiAction::MoveToPlayer,
+                    !pl.locked,
+                    if pl.locked { COL_BTN_DISABLED } else { COL_BTN },
+                ),
             ],
         );
         lb.button_row(
@@ -1009,6 +1024,8 @@ fn build_placements_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f
             ],
         );
         let crosshair = pl.placement_mode == PlacementMode::Crosshair;
+        let move_enabled = !pl.locked;
+        let move_fill = if move_enabled { COL_BTN } else { COL_BTN_DISABLED };
         lb.button_row(
             row_y + 3.0 * row_step,
             PLACEMENT_BTN_H,
@@ -1021,8 +1038,8 @@ fn build_placements_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f
                     )
                     .into(),
                     GuiAction::ToggleMoveMode,
-                    true,
-                    if crosshair { COL_BTN_ON } else { COL_BTN },
+                    move_enabled,
+                    if crosshair { COL_BTN_ON } else { move_fill },
                 ),
                 (
                     either(
@@ -1031,21 +1048,31 @@ fn build_placements_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f
                         format!("Движ.: {}", on_off(lang, pl.moving)),
                     ),
                     GuiAction::ToggleMoving,
-                    true,
-                    if pl.moving { COL_BTN_GREEN } else { COL_BTN },
+                    move_enabled,
+                    if pl.moving { COL_BTN_GREEN } else { move_fill },
                 ),
-                ("X -".into(), GuiAction::ShiftOrigin(-1, 0, 0), true, COL_BTN),
-                ("X +".into(), GuiAction::ShiftOrigin(1, 0, 0), true, COL_BTN),
+                (
+                    either(
+                        lang,
+                        format!("Lock: {}", on_off(lang, pl.locked)),
+                        format!("Блок: {}", on_off(lang, pl.locked)),
+                    ),
+                    GuiAction::ToggleLocked,
+                    true,
+                    if pl.locked { COL_BTN_ON } else { COL_BTN },
+                ),
+                ("X -".into(), GuiAction::ShiftOrigin(-1, 0, 0), move_enabled, move_fill),
             ],
         );
         lb.button_row(
             row_y + 4.0 * row_step,
             PLACEMENT_BTN_H,
             vec![
-                ("Y -".into(), GuiAction::ShiftOrigin(0, -1, 0), true, COL_BTN),
-                ("Y +".into(), GuiAction::ShiftOrigin(0, 1, 0), true, COL_BTN),
-                ("Z -".into(), GuiAction::ShiftOrigin(0, 0, -1), true, COL_BTN),
-                ("Z +".into(), GuiAction::ShiftOrigin(0, 0, 1), true, COL_BTN),
+                ("X +".into(), GuiAction::ShiftOrigin(1, 0, 0), move_enabled, move_fill),
+                ("Y -".into(), GuiAction::ShiftOrigin(0, -1, 0), move_enabled, move_fill),
+                ("Y +".into(), GuiAction::ShiftOrigin(0, 1, 0), move_enabled, move_fill),
+                ("Z -".into(), GuiAction::ShiftOrigin(0, 0, -1), move_enabled, move_fill),
+                ("Z +".into(), GuiAction::ShiftOrigin(0, 0, 1), move_enabled, move_fill),
             ],
         );
     } else {
@@ -1623,6 +1650,16 @@ fn build_settings_tab(lb: &mut LayoutBuilder, state: &ModState, cx: f32, cy: f32
             (save_label.into(), GuiAction::SaveState, true, COL_BTN_GREEN),
             (reload_label.into(), GuiAction::ReloadSchemas, true, COL_BTN),
             (lang_label.into(), GuiAction::ToggleLanguage, true, COL_BTN),
+            (
+                format!(
+                    "{}: {}",
+                    pick(lang, "Wrong", "Ошибки"),
+                    on_off(lang, c.show_wrong_blocks)
+                ),
+                GuiAction::ToggleWrongBlocks,
+                true,
+                if c.show_wrong_blocks { COL_BTN_ON } else { COL_BTN },
+            ),
         ],
     );
 }
@@ -1846,6 +1883,11 @@ pub fn tooltip_text(lang: Lang, action: &GuiAction) -> String {
             "Show or hide a thin outline around the faces of unplaced (missing) schematic blocks.",
             "Показать или скрыть тонкую окантовку граней неустановленных (отсутствующих) блоков схемы.",
         ).into(),
+        GuiAction::ToggleWrongBlocks => pick(
+            lang,
+            "Show wrong blocks or wrong states highlighted red, or hide them so temporary blocks and chests are not confused with placement mistakes.",
+            "Показывать неверные блоки и состояния красной подсветкой или скрыть их, чтобы временные блоки и сундуки не путались с ошибками размещения.",
+        ).into(),
         GuiAction::ToggleOrigin => pick(
             lang,
             "Show or hide the origin marker at the current placement's anchor point.",
@@ -1865,6 +1907,11 @@ pub fn tooltip_text(lang: Lang, action: &GuiAction) -> String {
             lang,
             "Start or stop moving the current placement (same as hotkey V). In Crosshair mode it follows your aim; in Free mode use shift buttons or Alt+arrows.",
             "Начать или завершить перемещение текущего размещения (клавиша V). В режиме Цель схема следует за прицелом; в Свободе используйте кнопки сдвига или Alt+стрелки.",
+        ).into(),
+        GuiAction::ToggleLocked => pick(
+            lang,
+            "Lock or unlock moving this placement. When locked, Move, shift buttons, Alt+arrows, crosshair binding and chat move commands are disabled for this placement only.",
+            "Заблокировать или разблокировать перемещение этого размещения. В блокировке кнопки движения, сдвиг, Alt+стрелки, привязка к прицелу и команды перемещения отключены только для этого размещения.",
         ).into(),
         GuiAction::ShiftOrigin(dx, dy, dz) => either(
             lang,
@@ -2734,10 +2781,12 @@ mod tests {
             GuiAction::ThrottleUp,
             GuiAction::ToggleOutline,
             GuiAction::ToggleBlockOutline,
+            GuiAction::ToggleWrongBlocks,
             GuiAction::ToggleOrigin,
             GuiAction::ToggleEasyPlace,
             GuiAction::ToggleMoveMode,
             GuiAction::ToggleMoving,
+            GuiAction::ToggleLocked,
             GuiAction::ShiftOrigin(1, -1, 0),
             GuiAction::SaveState,
             GuiAction::ToggleLanguage,

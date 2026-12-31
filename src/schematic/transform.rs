@@ -59,7 +59,7 @@ impl LocalBlockPos {
 }
 
 /// Отражение схемы.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Mirror {
     #[default]
     None,
@@ -112,7 +112,7 @@ impl Mirror {
 }
 
 /// Вращение вокруг оси Y.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Rotation {
     #[default]
     R0,
